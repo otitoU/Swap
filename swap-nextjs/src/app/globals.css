@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+/* Palette from the marble floor.
+   Stone #2b3132, blue pools #1f364f, dim purple veins #6c6979.
+   The blue and the stone are almost the same lightness (1.07:1), so the
+   blue is used for surfaces and swirls. Buttons and links use lifted
+   versions of the same hues so they stay readable. */
+:root {
+  color-scheme: dark;
+
+  /* The three floor colors */
+  --stone: #2B3132;
+  --pool: #1F364F;
+  --vein: #6C6979;
+
+  /* Surfaces */
+  --bg: var(--stone);
+  --bg-card: #22282A;      /* a darker cut of the stone */
+  --bg-elevated: #343B3D;
+  --bg-hover: #3D4547;
+  --border: #474654;       /* stone mixed with vein */
+  --border-light: var(--vein);
+
+  /* Text. Secondary and muted are the vein purple, lifted to read. */
+  --text-primary: #ECEAF2;
+  --text-secondary: #B6B2C4; /* 6.4:1 on stone */
+  --text-muted: #9D99AE;     /* 4.8:1 on stone */
+
+  /* Blue. Fills use --accent (white text on it is 5.6:1).
+     Text and icons use the lighter --accent-ink. */
+  --accent: #3A6AA0;
+  --accent-hover: #2F5784;
+  --accent-muted: rgba(31, 54, 79, 0.75);
+  --accent-ink: #9DBDE0;
+
+  --success: #22C55E;
+  --warning: #F59E0B;
+  --error: #EF4444;
+  --info: #9DBDE0;
+
+  /* Landing page */
+  --paper: var(--stone);
+  --paper-deep: var(--pool);
+  --ink: #ECEAF2;
+  --ink-soft: #B6B2C4;
+  --violet: var(--accent);
+  /* Spark. An energetic amber for short, lively bits only: step labels,
+     the vein that joins two people, ratings, small markers. 8:1 on stone. */
+  --spark: #F5C451;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-card: var(--bg-card);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-bg-hover: var(--bg-hover);
+  --color-border: var(--border);
+  --color-border-light: var(--border-light);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-muted: var(--accent-muted);
+  --color-accent-ink: var(--accent-ink);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-error: var(--error);
+  --color-info: var(--info);
+  --color-paper: var(--paper);
+  --color-paper-deep: var(--paper-deep);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-violet: var(--violet);
+  --color-spark: var(--spark);
+  --color-stone: var(--stone);
+  --color-pool: var(--pool);
+  --color-vein: var(--vein);
+  --font-display: var(--font-gloock);
+  --font-sans: var(--font-hanken);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-primary);
+}
+
+/* Marble lives inside shapes, never behind body text. The swirl line art
+   comes from components/landing/veins.tsx as crisp vectors in the three
+   floor colors. */
+
+/* The vein between two people draws itself in, once per swap */
+@keyframes vein-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+.vein-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: vein-draw 1100ms 200ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vein-draw { animation: none; }
+}
+
+/* Landing: a new example trade fades in */
+@keyframes trade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.trade-in {
+  animation: trade-in 500ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .trade-in { animation: none; }
+}

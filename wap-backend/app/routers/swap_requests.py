@@ -15,7 +15,7 @@ from app.schemas import (
     SwapType,
     PointsTransactionReason,
 )
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 from app.email_service import get_email_service
 from app.routers.points import award_swap_points
 
@@ -27,8 +27,8 @@ router = APIRouter(prefix="/swap-requests", tags=["swap-requests"])
 
 def _get_participant_profile(uid: str) -> Optional[SwapParticipant]:
     """Get minimal profile info for a swap participant."""
-    cosmos = get_cosmos_service()
-    profile = cosmos.get_profile(uid)
+    db = get_db()
+    profile = db.get_profile(uid)
     if not profile:
         return None
     return SwapParticipant(
@@ -64,9 +64,9 @@ def _enrich_swap_request(request_data: dict) -> SwapRequestResponse:
     )
 
 
-def _reserve_points(cosmos, uid: str, amount: int, swap_id: str) -> bool:
+def _reserve_points(db, uid: str, amount: int, swap_id: str) -> bool:
     """Reserve points for an indirect swap. Returns True if successful."""
-    profile = cosmos.get_profile(uid)
+    profile = db.get_profile(uid)
     if not profile:
         return False
 
@@ -78,7 +78,7 @@ def _reserve_points(cosmos, uid: str, amount: int, swap_id: str) -> bool:
     now = datetime.utcnow().isoformat()
 
     # Create reservation transaction
-    cosmos.create_points_transaction(
+    db.create_points_transaction(
         uid=uid,
         data={
             "uid": uid,
@@ -91,13 +91,13 @@ def _reserve_points(cosmos, uid: str, amount: int, swap_id: str) -> bool:
     )
 
     # Update profile balance
-    cosmos.update_profile(uid, {"swap_points": new_balance})
+    db.update_profile(uid, {"swap_points": new_balance})
     return True
 
 
-def _refund_reserved_points(cosmos, uid: str, amount: int, swap_id: str):
+def _refund_reserved_points(db, uid: str, amount: int, swap_id: str):
     """Refund reserved points when a swap is declined or cancelled."""
-    profile = cosmos.get_profile(uid)
+    profile = db.get_profile(uid)
     if not profile:
         return
 
@@ -105,7 +105,7 @@ def _refund_reserved_points(cosmos, uid: str, amount: int, swap_id: str):
     new_balance = current_balance + amount
 
     # Create refund transaction
-    cosmos.create_points_transaction(
+    db.create_points_transaction(
         uid=uid,
         data={
             "uid": uid,
@@ -118,7 +118,7 @@ def _refund_reserved_points(cosmos, uid: str, amount: int, swap_id: str):
     )
 
     # Update profile balance
-    cosmos.update_profile(uid, {"swap_points": new_balance})
+    db.update_profile(uid, {"swap_points": new_balance})
 
 
 @router.post("", response_model=SwapRequestResponse)
@@ -129,24 +129,24 @@ def create_swap_request(
     """
     Create a new swap request.
 
-    - Creates a pending swap request in Cosmos DB
+    - Creates a pending swap request in the database
     - Sends email notification to recipient if email_updates enabled
     - Returns the created request with participant profiles
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
     email_service = get_email_service()
 
     if requester_uid == request.recipient_uid:
         raise HTTPException(status_code=400, detail="Cannot send swap request to yourself")
 
-    if cosmos.check_blocked(requester_uid, request.recipient_uid):
+    if db.check_blocked(requester_uid, request.recipient_uid):
         raise HTTPException(status_code=403, detail="Cannot send request to this user")
 
-    recipient_profile = cosmos.get_profile(request.recipient_uid)
+    recipient_profile = db.get_profile(request.recipient_uid)
     if not recipient_profile:
         raise HTTPException(status_code=404, detail="Recipient not found")
 
-    if cosmos.check_pending_request_exists(requester_uid, request.recipient_uid):
+    if db.check_pending_request_exists(requester_uid, request.recipient_uid):
         raise HTTPException(status_code=400, detail="You already have a pending request to this user")
 
     is_indirect = request.swap_type == SwapType.indirect
@@ -161,7 +161,7 @@ def create_swap_request(
             raise HTTPException(status_code=400, detail="requester_offer is required for direct swaps")
 
     now = datetime.utcnow().isoformat()
-    request_doc = cosmos.create_swap_request(
+    request_doc = db.create_swap_request(
         requester_uid=requester_uid,
         data={
             "requester_uid": requester_uid,
@@ -184,17 +184,17 @@ def create_swap_request(
 
     # Reserve points for indirect swaps
     if is_indirect and points_reserved > 0:
-        success = _reserve_points(cosmos, requester_uid, points_reserved, request_doc["id"])
+        success = _reserve_points(db, requester_uid, points_reserved, request_doc["id"])
         if not success:
             # Roll back the swap request
-            cosmos.update_swap_request(
+            db.update_swap_request(
                 request_id=request_doc["id"],
                 requester_uid=requester_uid,
                 update_data={"status": SwapRequestStatus.cancelled.value},
             )
             raise HTTPException(status_code=400, detail="Insufficient points for this swap")
 
-    requester_profile = cosmos.get_profile(requester_uid)
+    requester_profile = db.get_profile(requester_uid)
     if recipient_profile.get("email_updates", True) and recipient_profile.get("email"):
         swap_type_text = "points-based" if is_indirect else "skill exchange"
         email_service.send_swap_request_notification(
@@ -210,7 +210,7 @@ def create_swap_request(
     # Create notification for recipient
     try:
         requester_name = requester_profile.get("display_name", "Someone") if requester_profile else "Someone"
-        cosmos.create_notification(
+        db.create_notification(
             recipient_uid=request.recipient_uid,
             data={
                 "type": "swap_request",
@@ -233,8 +233,8 @@ def get_incoming_requests(
     status: Optional[SwapRequestStatus] = Query(None, description="Filter by status"),
 ):
     """Get swap requests sent TO the user (they are the recipient)."""
-    cosmos = get_cosmos_service()
-    items = cosmos.query_incoming_requests(
+    db = get_db()
+    items = db.query_incoming_requests(
         recipient_uid=uid,
         status=status.value if status else None,
     )
@@ -247,8 +247,8 @@ def get_outgoing_requests(
     status: Optional[SwapRequestStatus] = Query(None, description="Filter by status"),
 ):
     """Get swap requests sent BY the user (they are the requester)."""
-    cosmos = get_cosmos_service()
-    items = cosmos.query_outgoing_requests(
+    db = get_db()
+    items = db.query_outgoing_requests(
         requester_uid=uid,
         status=status.value if status else None,
     )
@@ -269,10 +269,10 @@ def respond_to_request(
     - If declined and indirect swap: refunds reserved points to requester
     - Sends email notification to the requester about the decision
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
     email_service = get_email_service()
 
-    request_data = cosmos.get_swap_request_by_id(request_id)
+    request_data = db.get_swap_request_by_id(request_id)
     if not request_data:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -288,7 +288,7 @@ def respond_to_request(
 
     if action.action == "accept":
         participant_uids = sorted([request_data["requester_uid"], request_data["recipient_uid"]])
-        conv = cosmos.create_conversation(
+        conv = db.create_conversation(
             data={
                 "participant_uids": participant_uids,
                 "swap_request_id": request_id,
@@ -302,7 +302,7 @@ def respond_to_request(
         )
         conversation_id = conv["id"]
 
-        cosmos.create_message(
+        db.create_message(
             conversation_id=conversation_id,
             data={
                 "sender_uid": "system",
@@ -317,7 +317,7 @@ def respond_to_request(
         # Carry the requester's intro message into the chat
         intro_message = request_data.get("message")
         if intro_message:
-            cosmos.create_message(
+            db.create_message(
                 conversation_id=conversation_id,
                 data={
                     "sender_uid": request_data["requester_uid"],
@@ -331,7 +331,7 @@ def respond_to_request(
 
         # Carry the recipient's accept message into the chat
         if action.message:
-            cosmos.create_message(
+            db.create_message(
                 conversation_id=conversation_id,
                 data={
                     "sender_uid": uid,
@@ -352,13 +352,13 @@ def respond_to_request(
             points_reserved = request_data.get("points_reserved", 0)
             if points_reserved > 0:
                 _refund_reserved_points(
-                    cosmos,
+                    db,
                     request_data["requester_uid"],
                     points_reserved,
                     request_id,
                 )
 
-    updated = cosmos.update_swap_request(
+    updated = db.update_swap_request(
         request_id=request_id,
         requester_uid=request_data["requester_uid"],
         update_data={
@@ -368,8 +368,8 @@ def respond_to_request(
         },
     )
 
-    requester_profile = cosmos.get_profile(request_data["requester_uid"])
-    recipient_profile = cosmos.get_profile(uid)
+    requester_profile = db.get_profile(request_data["requester_uid"])
+    recipient_profile = db.get_profile(uid)
 
     if requester_profile and requester_profile.get("email_updates", True) and requester_profile.get("email"):
         email_service.send_swap_response_notification(
@@ -385,7 +385,7 @@ def respond_to_request(
         recipient_name = recipient_profile.get("display_name", "Someone") if recipient_profile else "Someone"
         notif_type = "swap_accepted" if action.action == "accept" else "swap_declined"
         notif_body = f"{recipient_name} {'accepted' if action.action == 'accept' else 'declined'} your swap request"
-        cosmos.create_notification(
+        db.create_notification(
             recipient_uid=request_data["requester_uid"],
             data={
                 "type": notif_type,
@@ -408,9 +408,9 @@ def cancel_request(
     uid: str = Query(..., description="UID of the user cancelling"),
 ):
     """Cancel a pending swap request. Only the requester can cancel."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    request_data = cosmos.get_swap_request_by_id(request_id)
+    request_data = db.get_swap_request_by_id(request_id)
     if not request_data:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -420,7 +420,7 @@ def cancel_request(
     if request_data["status"] != SwapRequestStatus.pending.value:
         raise HTTPException(status_code=400, detail="Can only cancel pending requests")
 
-    cosmos.update_swap_request(
+    db.update_swap_request(
         request_id=request_id,
         requester_uid=uid,
         update_data={"status": SwapRequestStatus.cancelled.value},
@@ -435,9 +435,9 @@ def get_swap_request(
     uid: str = Query(..., description="UID of the requesting user"),
 ):
     """Get a specific swap request by ID."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    request_data = cosmos.get_swap_request_by_id(request_id)
+    request_data = db.get_swap_request_by_id(request_id)
     if not request_data:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -461,9 +461,9 @@ def confirm_completion(
     3. If BOTH confirmed: awards points, marks status=completed, sends system messages
     4. Returns updated swap request
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    swap_req = cosmos.get_swap_request_by_id(request_id)
+    swap_req = db.get_swap_request_by_id(request_id)
     if not swap_req:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -497,7 +497,7 @@ def confirm_completion(
     if both_confirmed:
         # BOTH confirmed — award points and mark completed
         points_earned = award_swap_points(
-            cosmos,
+            db,
             request_id=request_id,
             requester_uid=requester_uid,
             recipient_uid=recipient_uid,
@@ -510,7 +510,7 @@ def confirm_completion(
         # Send system messages
         if conversation_id:
             now = datetime.utcnow().isoformat()
-            cosmos.create_message(
+            db.create_message(
                 conversation_id=conversation_id,
                 data={
                     "sender_uid": "system",
@@ -524,10 +524,10 @@ def confirm_completion(
     else:
         # First confirmation — send system message
         if conversation_id:
-            confirmer_profile = cosmos.get_profile(uid)
+            confirmer_profile = db.get_profile(uid)
             confirmer_name = (confirmer_profile or {}).get("display_name", "A participant")
             now = datetime.utcnow().isoformat()
-            cosmos.create_message(
+            db.create_message(
                 conversation_id=conversation_id,
                 data={
                     "sender_uid": "system",
@@ -539,7 +539,7 @@ def confirm_completion(
                 },
             )
 
-    updated = cosmos.update_swap_request(
+    updated = db.update_swap_request(
         request_id=request_id,
         requester_uid=requester_uid,
         update_data=update_data,
@@ -551,9 +551,9 @@ def confirm_completion(
 @router.delete("/admin/{request_id}/purge")
 def admin_purge_swap_request(request_id: str):
     """Admin endpoint: cascade-delete a swap request and all associated data."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    swap = cosmos.get_swap_request_by_id(request_id)
+    swap = db.get_swap_request_by_id(request_id)
     if not swap:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -568,33 +568,24 @@ def admin_purge_swap_request(request_id: str):
     conversation_id = swap.get("conversation_id")
     if conversation_id:
         try:
-            summary["messages_deleted"] = cosmos.delete_messages_for_conversation(
+            summary["messages_deleted"] = db.delete_messages_for_conversation(
                 conversation_id
             )
         except (AttributeError, Exception):
             pass
         try:
-            cosmos.delete_conversation(conversation_id)
+            db.delete_conversation(conversation_id)
             summary["conversation_deleted"] = True
         except (AttributeError, Exception):
             pass
 
     # Delete notifications referencing this swap
     try:
-        summary["notifications_deleted"] = cosmos.delete_notifications_for_swap(request_id)
+        summary["notifications_deleted"] = db.delete_notifications_for_swap(request_id)
     except (AttributeError, Exception):
         pass
 
     # Delete the swap request itself
-    try:
-        cosmos.delete_swap_request(request_id, swap["uid"])
-    except AttributeError:
-        # Fallback: delete directly from container
-        try:
-            cosmos._container("swap_requests").delete_item(
-                item=request_id, partition_key=swap["uid"]
-            )
-        except Exception:
-            pass
+    db.delete_swap_request(request_id, swap["uid"])
 
     return summary

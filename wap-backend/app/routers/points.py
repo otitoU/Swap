@@ -14,7 +14,7 @@ from app.schemas import (
     SkillLevel,
     SwapRequestStatus,
 )
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 
 router = APIRouter(prefix="/points", tags=["points"])
 
@@ -48,7 +48,7 @@ def calculate_credits(hours: float, skill_level: SkillLevel) -> int:
 
 
 def award_swap_points(
-    cosmos,
+    db,
     request_id: str,
     requester_uid: str,
     recipient_uid: str,
@@ -65,7 +65,7 @@ def award_swap_points(
         description += f" — {notes}"
 
     for uid in [requester_uid, recipient_uid]:
-        cosmos.create_points_transaction(
+        db.create_points_transaction(
             uid=uid,
             data={
                 "type": PointsTransactionType.earned.value,
@@ -79,10 +79,10 @@ def award_swap_points(
 
     # Update each participant's profile with accumulated credits & swap count
     for uid in [requester_uid, recipient_uid]:
-        bal = cosmos.get_points_balance(uid)
-        out = cosmos.query_outgoing_requests(uid, status="completed")
-        inc = cosmos.query_incoming_requests(uid, status="completed")
-        cosmos.update_profile(uid, {
+        bal = db.get_points_balance(uid)
+        out = db.query_outgoing_requests(uid, status="completed")
+        inc = db.query_incoming_requests(uid, status="completed")
+        db.update_profile(uid, {
             "swap_credits": bal["credits"],
             "swaps_completed": len(out) + len(inc),
         })
@@ -100,13 +100,13 @@ _calculate_credits = calculate_credits
 @router.get("/balance", response_model=PointsBalanceResponse)
 def get_balance(uid: str = Query(..., description="User UID")):
     """Get the current points and credits balance for a user."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    balance = cosmos.get_points_balance(uid)
+    balance = db.get_points_balance(uid)
 
     # Count completed swaps
-    outgoing = cosmos.query_outgoing_requests(uid, status="completed")
-    incoming = cosmos.query_incoming_requests(uid, status="completed")
+    outgoing = db.query_outgoing_requests(uid, status="completed")
+    incoming = db.query_incoming_requests(uid, status="completed")
     total_completed = len(outgoing) + len(incoming)
 
     return PointsBalanceResponse(
@@ -123,8 +123,8 @@ def get_history(
     limit: int = Query(50, ge=1, le=200, description="Max records"),
 ):
     """Get points/credits transaction history for a user."""
-    cosmos = get_cosmos_service()
-    items = cosmos.get_points_history(uid, limit=limit)
+    db = get_db()
+    items = db.get_points_history(uid, limit=limit)
     return [PointsTransactionResponse(**item) for item in items]
 
 
@@ -146,9 +146,9 @@ def complete_swap(
 
     Both the requester and recipient earn points/credits when a swap is completed.
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    swap_req = cosmos.get_swap_request_by_id(request_id)
+    swap_req = db.get_swap_request_by_id(request_id)
     if not swap_req:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -163,7 +163,7 @@ def complete_swap(
 
     # Award points and mark completed
     award_swap_points(
-        cosmos,
+        db,
         request_id=request_id,
         requester_uid=swap_req["requester_uid"],
         recipient_uid=swap_req["recipient_uid"],
@@ -172,16 +172,16 @@ def complete_swap(
         notes=completion.notes,
     )
 
-    cosmos.update_swap_request(
+    db.update_swap_request(
         request_id=request_id,
         requester_uid=swap_req["requester_uid"],
         update_data={"status": SwapRequestStatus.completed.value},
     )
 
     # Return updated balance for the completing user
-    balance = cosmos.get_points_balance(uid)
-    outgoing = cosmos.query_outgoing_requests(uid, status="completed")
-    incoming = cosmos.query_incoming_requests(uid, status="completed")
+    balance = db.get_points_balance(uid)
+    outgoing = db.query_outgoing_requests(uid, status="completed")
+    incoming = db.query_incoming_requests(uid, status="completed")
 
     return PointsBalanceResponse(
         uid=uid,
@@ -202,8 +202,8 @@ def spend_points(
     - Priority Boost: 5 points per hour (1-168 hours)
     - Request Without Reciprocity: 50 points flat
     """
-    cosmos = get_cosmos_service()
-    balance = cosmos.get_points_balance(uid)
+    db = get_db()
+    balance = db.get_points_balance(uid)
 
     if request.reason == PointsTransactionReason.priority_boost:
         if not request.duration_hours:
@@ -224,7 +224,7 @@ def spend_points(
             detail=f"Insufficient points. Need {cost}, have {balance['points']}"
         )
 
-    txn = cosmos.create_points_transaction(
+    txn = db.create_points_transaction(
         uid=uid,
         data={
             "type": PointsTransactionType.spent.value,

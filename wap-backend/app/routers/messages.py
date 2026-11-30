@@ -15,9 +15,9 @@ from app.schemas import (
     SwapRequestStatus,
     MessageType,
 )
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 from app.email_service import get_email_service
-from app.blob_service import get_blob_service
+from app.storage_service import get_storage_service
 from app.cache import get_cache_service
 
 _MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024  # 10 MB
@@ -39,8 +39,8 @@ def _get_other_participant(participant_uids: List[str], current_uid: str) -> Opt
     other_uid = next((uid for uid in participant_uids if uid != current_uid), None)
     if not other_uid:
         return None
-    cosmos = get_cosmos_service()
-    profile = cosmos.get_profile(other_uid)
+    db = get_db()
+    profile = db.get_profile(other_uid)
     if not profile:
         return None
     return OtherParticipant(
@@ -52,7 +52,7 @@ def _get_other_participant(participant_uids: List[str], current_uid: str) -> Opt
 
 
 def _build_conversation_response(data: dict, uid: str) -> ConversationResponse:
-    """Build a ConversationResponse from a Cosmos document."""
+    """Build a ConversationResponse from a database document."""
     unread_counts = data.get("unread_counts", {})
     unread_count = unread_counts.get(uid, 0)
 
@@ -94,8 +94,8 @@ def list_conversations(
     - Enriches with other participant's profile info
     - Excludes blocked conversations
     """
-    cosmos = get_cosmos_service()
-    all_docs = cosmos.query_conversations_for_user(uid)
+    db = get_db()
+    all_docs = db.query_conversations_for_user(uid)
 
     # Filter to active conversations only
     active = [d for d in all_docs if d.get("status") == ConversationStatus.active.value]
@@ -115,8 +115,8 @@ def list_conversations(
 @router.get("/unread-count")
 def get_total_unread(uid: str = Query(..., description="UID of the user")):
     """Get total unread message count across all conversations."""
-    cosmos = get_cosmos_service()
-    all_docs = cosmos.query_conversations_for_user(uid)
+    db = get_db()
+    all_docs = db.query_conversations_for_user(uid)
 
     total_unread = sum(
         d.get("unread_counts", {}).get(uid, 0)
@@ -132,9 +132,9 @@ def get_conversation(
     uid: str = Query(..., description="UID of the requesting user"),
 ):
     """Get a single conversation by ID."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    data = cosmos.get_conversation(conversation_id)
+    data = db.get_conversation(conversation_id)
     if not data:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -157,21 +157,21 @@ def get_messages(
     - Returns messages sorted by sent_at descending (newest first)
     - Use 'before' parameter for pagination (pass the oldest message's sent_at)
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    conv = cosmos.get_conversation(conversation_id)
+    conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     if uid not in conv.get("participant_uids", []):
         raise HTTPException(status_code=403, detail="Not authorized to view this conversation")
 
-    messages = cosmos.get_messages(conversation_id, limit=limit, before=before)
+    messages = db.get_messages(conversation_id, limit=limit, before=before)
 
     # Auto-mark messages from other senders as delivered when this user fetches them
     now = datetime.utcnow().isoformat()
     for m in messages:
         if m.get("sender_uid") != uid and not m.get("delivered_at"):
-            cosmos.update_message(
+            db.update_message(
                 conversation_id=conversation_id,
                 message_id=m["id"],
                 data={"delivered_at": now},
@@ -209,9 +209,9 @@ async def upload_attachment(
     - Validates file size (<=10MB)
     - Returns the blob URL to include in a subsequent message
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    conv = cosmos.get_conversation(conversation_id)
+    conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     if uid not in conv.get("participant_uids", []):
@@ -221,8 +221,8 @@ async def upload_attachment(
     if len(file_bytes) > _MAX_ATTACHMENT_SIZE:
         raise HTTPException(status_code=400, detail="File too large. Maximum size is 10 MB.")
 
-    blob_service = get_blob_service()
-    url = blob_service.upload_chat_attachment(
+    storage_service = get_storage_service()
+    url = storage_service.upload_chat_attachment(
         conversation_id=conversation_id,
         sender_uid=uid,
         file_bytes=file_bytes,
@@ -246,10 +246,10 @@ def send_message(
     - Updates conversation's last_message and unread_counts
     - Sends email notification to recipient
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
     email_service = get_email_service()
 
-    conv = cosmos.get_conversation(conversation_id)
+    conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -265,7 +265,7 @@ def send_message(
     # Validate swap request is still accepted
     swap_request_id = conv.get("swap_request_id")
     if swap_request_id:
-        swap = cosmos.get_swap_request_by_id(swap_request_id)
+        swap = db.get_swap_request_by_id(swap_request_id)
         if swap and swap.get("status") != SwapRequestStatus.accepted.value:
             raise HTTPException(status_code=403, detail="Swap request is no longer accepted")
 
@@ -285,7 +285,7 @@ def send_message(
     if message.attachment_filename:
         msg_data["attachment_filename"] = message.attachment_filename
 
-    msg = cosmos.create_message(
+    msg = db.create_message(
         conversation_id=conversation_id,
         data=msg_data,
     )
@@ -311,7 +311,7 @@ def send_message(
     if other_uid:
         unread_counts[other_uid] = unread_counts.get(other_uid, 0) + 1
 
-    cosmos.update_conversation(
+    db.update_conversation(
         conversation_id=conversation_id,
         update_data={
             "last_message": {
@@ -332,8 +332,8 @@ def send_message(
 
     # Email notification to other participant
     if other_uid:
-        other_profile = cosmos.get_profile(other_uid)
-        sender_profile = cosmos.get_profile(uid)
+        other_profile = db.get_profile(other_uid)
+        sender_profile = db.get_profile(uid)
         if other_profile and other_profile.get("email_updates", True) and other_profile.get("email"):
             email_service.send_new_message_notification(
                 to_email=other_profile["email"],
@@ -347,9 +347,9 @@ def send_message(
     # Create notification for recipient
     if other_uid:
         try:
-            sender_profile_data = cosmos.get_profile(uid)
+            sender_profile_data = db.get_profile(uid)
             sender_name = sender_profile_data.get("display_name", "Someone") if sender_profile_data else "Someone"
-            cosmos.create_notification(
+            db.create_notification(
                 recipient_uid=other_uid,
                 data={
                     "type": "new_message",
@@ -389,9 +389,9 @@ def mark_conversation_read(
     - Updates all unread messages with read_at and read_by
     - Resets unread_count for this user to 0
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    conv = cosmos.get_conversation(conversation_id)
+    conv = db.get_conversation(conversation_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -400,11 +400,11 @@ def mark_conversation_read(
 
     now = datetime.utcnow().isoformat()
 
-    all_messages = cosmos.get_all_messages_in_conversation(conversation_id)
+    all_messages = db.get_all_messages_in_conversation(conversation_id)
     for msg in all_messages:
         read_by = msg.get("read_by", [])
         if uid not in read_by and msg.get("sender_uid") != uid:
-            cosmos.update_message(
+            db.update_message(
                 conversation_id=conversation_id,
                 message_id=msg["id"],
                 data={"read_by": read_by + [uid], "read_at": now},
@@ -412,6 +412,6 @@ def mark_conversation_read(
 
     unread_counts = dict(conv.get("unread_counts", {}))
     unread_counts[uid] = 0
-    cosmos.update_conversation(conversation_id, {"unread_counts": unread_counts})
+    db.update_conversation(conversation_id, {"unread_counts": unread_counts})
 
     return {"message": "Marked as read", "conversation_id": conversation_id}

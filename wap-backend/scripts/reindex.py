@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reindex all profiles from Azure Cosmos DB to Azure AI Search.
+"""Reindex all profiles from the database to vector search.
 
 Usage:
     cd wap-backend
@@ -16,24 +16,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.embeddings import get_embedding_service
-from app.azure_search import get_azure_search_service
+from app.vector_search import get_profile_search_service
 
 
 def reindex_all_profiles(limit: int = 10000) -> None:
-    """Reindex all profiles from Cosmos DB to Azure AI Search."""
-    from app.cosmos_db import get_cosmos_service
+    """Reindex all profiles from the database to vector search."""
+    from app.database import get_db
 
-    svc = get_cosmos_service()
+    svc = get_db()
     profiles = svc.list_profiles(limit=limit)
 
-    print(f"Found {len(profiles)} profiles in Cosmos DB")
+    print(f"Found {len(profiles)} profiles in the database")
 
     if not profiles:
         print("No profiles found")
         return
 
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
 
     ok = 0
     skipped = 0
@@ -89,7 +89,7 @@ def reindex_all_profiles(limit: int = 10000) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Reindex profiles into Azure AI Search")
+    parser = argparse.ArgumentParser(description="Reindex profiles into vector search")
     parser.add_argument("--limit", type=int, default=10000, help="Max profiles to process")
     args = parser.parse_args()
     reindex_all_profiles(limit=args.limit)

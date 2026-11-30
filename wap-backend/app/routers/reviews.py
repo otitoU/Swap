@@ -10,19 +10,19 @@ from app.schemas import (
     ReviewResponse,
     ReviewListResponse,
 )
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
 
-def _enrich_review(review_data: dict, cosmos) -> ReviewResponse:
+def _enrich_review(review_data: dict, db) -> ReviewResponse:
     """Enrich review with reviewer profile info."""
     reviewer_uid = review_data.get("reviewer_uid")
     reviewer_name = None
     reviewer_photo = None
 
     if reviewer_uid:
-        profile = cosmos.get_profile(reviewer_uid)
+        profile = db.get_profile(reviewer_uid)
         if profile:
             reviewer_name = profile.get("display_name") or profile.get("full_name")
             reviewer_photo = profile.get("photo_url")
@@ -58,10 +58,10 @@ def submit_review(
     - Can only review swaps with 'completed' status
     - Can only submit one review per swap
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
     # Get the swap request
-    swap_data = cosmos.get_swap_request_by_id(review.swap_request_id)
+    swap_data = db.get_swap_request_by_id(review.swap_request_id)
     if not swap_data:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
@@ -80,7 +80,7 @@ def submit_review(
     reviewed_uid = recipient_uid if uid == requester_uid else requester_uid
 
     # Check if user already submitted a review for this swap
-    if cosmos.check_review_exists(review.swap_request_id, uid):
+    if db.check_review_exists(review.swap_request_id, uid):
         raise HTTPException(status_code=400, detail="You have already reviewed this swap")
 
     # Get completion data for hours exchanged
@@ -94,7 +94,7 @@ def submit_review(
         skill_exchanged = swap_data.get("requester_offer")
 
     # Create review document
-    review_doc = cosmos.create_review(reviewed_uid, {
+    review_doc = db.create_review(reviewed_uid, {
         "swap_request_id": review.swap_request_id,
         "reviewer_uid": uid,
         "rating": review.rating,
@@ -104,17 +104,17 @@ def submit_review(
     })
 
     # Update the reviewed user's profile stats
-    _update_user_review_stats(cosmos, reviewed_uid)
+    _update_user_review_stats(db, reviewed_uid)
 
     # Award credits to the reviewed user
-    _award_credits_for_review(cosmos, reviewed_uid, final_hours, review.rating)
+    _award_credits_for_review(db, reviewed_uid, final_hours, review.rating)
 
-    return _enrich_review(review_doc, cosmos)
+    return _enrich_review(review_doc, db)
 
 
-def _update_user_review_stats(cosmos, uid: str):
+def _update_user_review_stats(db, uid: str):
     """Update a user's average rating and review count in their profile."""
-    reviews = cosmos.get_reviews_for_user(uid, limit=1000)
+    reviews = db.get_reviews_for_user(uid, limit=1000)
     if not reviews:
         return
 
@@ -122,21 +122,21 @@ def _update_user_review_stats(cosmos, uid: str):
     avg_rating = sum(ratings) / len(ratings) if ratings else 0.0
     review_count = len(ratings)
 
-    cosmos.update_profile(uid, {
+    db.update_profile(uid, {
         "average_rating": round(avg_rating, 2),
         "review_count": review_count,
     })
 
-    # Re-index profile in Azure Search
+    # Re-index profile in vector search
     try:
-        from app.azure_search import get_azure_search_service
+        from app.vector_search import get_profile_search_service
         from app.embeddings import get_embedding_service
-        profile = cosmos.get_profile(uid)
+        profile = db.get_profile(uid)
         if profile:
             embedding_svc = get_embedding_service()
             offer_vec = embedding_svc.encode(profile.get("skills_to_offer", "") or "")
             need_vec = embedding_svc.encode(profile.get("services_needed", "") or "")
-            search_svc = get_azure_search_service()
+            search_svc = get_profile_search_service()
             search_svc.upsert_profile(
                 username=profile.get("uid", uid),
                 offer_vec=offer_vec,
@@ -147,15 +147,15 @@ def _update_user_review_stats(cosmos, uid: str):
         pass  # Non-fatal: search index will catch up
 
 
-def _award_credits_for_review(cosmos, uid: str, hours: float, rating: int):
+def _award_credits_for_review(db, uid: str, hours: float, rating: int):
     """Award swap credits based on a review received."""
     rating_factor = rating / 3.0
     credits = max(1, round(hours * rating_factor))
 
-    profile = cosmos.get_profile(uid)
+    profile = db.get_profile(uid)
     if profile:
         current_credits = profile.get("swap_credits", 0) or 0
-        cosmos.update_profile(uid, {"swap_credits": current_credits + credits})
+        db.update_profile(uid, {"swap_credits": current_credits + credits})
 
 
 @router.get("/user/{uid}", response_model=ReviewListResponse)
@@ -165,16 +165,16 @@ def get_user_reviews(
     offset: int = Query(0, ge=0),
 ):
     """Get reviews received by a user."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    all_reviews = cosmos.get_reviews_for_user(uid, limit=1000)
+    all_reviews = db.get_reviews_for_user(uid, limit=1000)
     total = len(all_reviews)
 
     ratings = [r.get("rating", 0) for r in all_reviews]
     avg_rating = sum(ratings) / len(ratings) if ratings else 0.0
 
     paginated = all_reviews[offset:offset + limit]
-    reviews = [_enrich_review(r, cosmos) for r in paginated]
+    reviews = [_enrich_review(r, db) for r in paginated]
 
     return ReviewListResponse(
         reviews=reviews,
@@ -190,16 +190,16 @@ def get_reviews_given(
     offset: int = Query(0, ge=0),
 ):
     """Get reviews given by a user."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    all_reviews = cosmos.get_reviews_by_reviewer(uid, limit=1000)
+    all_reviews = db.get_reviews_by_reviewer(uid, limit=1000)
     total = len(all_reviews)
 
     ratings = [r.get("rating", 0) for r in all_reviews]
     avg_rating = sum(ratings) / len(ratings) if ratings else 0.0
 
     paginated = all_reviews[offset:offset + limit]
-    reviews = [_enrich_review(r, cosmos) for r in paginated]
+    reviews = [_enrich_review(r, db) for r in paginated]
 
     return ReviewListResponse(
         reviews=reviews,
@@ -214,17 +214,17 @@ def get_swap_reviews(
     uid: str = Query(..., description="UID of the requesting user"),
 ):
     """Get all reviews for a specific swap."""
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    swap_data = cosmos.get_swap_request_by_id(swap_request_id)
+    swap_data = db.get_swap_request_by_id(swap_request_id)
     if not swap_data:
         raise HTTPException(status_code=404, detail="Swap request not found")
 
     if uid not in [swap_data.get("requester_uid"), swap_data.get("recipient_uid")]:
         raise HTTPException(status_code=403, detail="You can only view reviews for swaps you participated in")
 
-    review_docs = cosmos.get_reviews_for_swap(swap_request_id)
-    reviews = [_enrich_review(r, cosmos) for r in review_docs]
+    review_docs = db.get_reviews_for_swap(swap_request_id)
+    reviews = [_enrich_review(r, db) for r in review_docs]
 
     user_has_reviewed = any(r.reviewer_uid == uid for r in reviews)
 

@@ -6,9 +6,9 @@ from pydantic import BaseModel, Field
 
 from app.schemas import ProfileSearchResult, SkillSearchResult
 from app.embeddings import get_embedding_service
-from app.azure_search import get_azure_search_service, get_skills_search_service
+from app.vector_search import get_profile_search_service, get_skills_search_service
 from app.cache import get_cache_service
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -27,12 +27,12 @@ def search_profiles(request: SearchRequest):
     """
     Semantic search for profiles with optional Redis caching.
 
-    Uses Azure OpenAI embeddings to find profiles whose skills semantically match
+    Uses local embeddings to find profiles whose skills semantically match
     the search query. Results are cached for 1 hour to improve performance.
 
     Performance:
         - Cache Hit: ~5ms (16x faster)
-        - Cache Miss: ~80ms (normal Azure AI Search)
+        - Cache Miss: ~80ms (vector search)
 
     Example:
         Query: "teach me guitar and music"
@@ -40,7 +40,7 @@ def search_profiles(request: SearchRequest):
     """
     cache_service = get_cache_service()
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
     
     # Try cache first
     cache_key = cache_service._generate_key(
@@ -159,11 +159,11 @@ def search_skills(request: SkillSearchRequest):
 @router.post("/skills/admin/sync-poster-photos")
 def sync_poster_photos():
     """One-time backfill: sync poster_photo_url from profiles to all skills in the index."""
-    cosmos_service = get_cosmos_service()
+    db = get_db()
     skills_search = get_skills_search_service()
 
     # Get all profiles and sync their photo to skills index
-    profiles = cosmos_service.list_profiles(limit=10000)
+    profiles = db.list_profiles(limit=10000)
     updated = 0
 
     for profile in profiles:
@@ -208,7 +208,7 @@ def recommend_skills(request: SkillRecommendationRequest):
     """
     cache_service = get_cache_service()
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
 
     # Try cache first
     cache_key = cache_service._generate_key(
@@ -325,7 +325,7 @@ class ReindexResponse(BaseModel):
 @router.post("/reindex-user", response_model=ReindexResponse)
 def reindex_user(request: ReindexUserRequest):
     """
-    Reindex a single user's skills in Azure AI Search.
+    Reindex a single user's skills in vector search.
     
     This should be called after a user posts a new skill to update
     the search index with their latest skills.
@@ -336,20 +336,20 @@ def reindex_user(request: ReindexUserRequest):
     Returns:
         Success status and message
     """
-    cosmos_service = get_cosmos_service()
+    db = get_db()
     embedding_service = get_embedding_service()
-    azure_search_service = get_azure_search_service()
+    profile_search = get_profile_search_service()
     
     uid = request.uid
     
     try:
         # Get user profile
-        profile = cosmos_service.get_profile(uid)
+        profile = db.get_profile(uid)
         if not profile:
             raise HTTPException(status_code=404, detail=f"Profile not found for uid: {uid}")
         
         # Get skills from skills collection (single source of truth)
-        user_skills = cosmos_service.get_skills_by_user(uid)
+        user_skills = db.get_skills_by_user(uid)
         skills_to_offer = _skills_to_text(user_skills) if user_skills else None
         
         # Fallback to profile.skillsToOffer for backwards compat
@@ -388,8 +388,8 @@ def reindex_user(request: ReindexUserRequest):
             "show_city": profile.get('show_city', profile.get('showCity', True)),
         }
         
-        # Upsert to Azure AI Search
-        azure_search_service.upsert_profile(
+        # Upsert to vector search
+        profile_search.upsert_profile(
             username=uid,
             offer_vec=offer_vec,
             need_vec=need_vec,

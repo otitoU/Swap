@@ -1,6 +1,8 @@
-"""Email service using Azure Communication Services."""
+"""Email service using Resend (free tier: 3,000 emails/month)."""
 
 import logging
+
+import httpx
 from typing import Any, Dict, Optional
 
 from app.config import settings
@@ -18,23 +20,19 @@ logger = logging.getLogger(__name__)
 
 
 class EmailService:
-    """Service for sending emails via Azure Communication Services."""
+    """Service for sending emails via Resend."""
 
     def __init__(self):
-        """Initialize the ACS email client."""
-        self._client = None
+        """Read Resend settings. Email is a no-op when no API key is set."""
         self.from_email = settings.email_from
-        self.enabled = settings.email_enabled and bool(settings.azure_comm_connection_string)
+        self.enabled = settings.email_enabled and bool(settings.resend_api_key)
 
-        if self.enabled:
-            from azure.communication.email import EmailClient
-            self._client = EmailClient.from_connection_string(settings.azure_comm_connection_string)
-        else:
-            logger.warning("Email service disabled: missing AZURE_COMM_CONNECTION_STRING or EMAIL_ENABLED=false")
+        if not self.enabled:
+            logger.warning("Email service disabled: missing RESEND_API_KEY or EMAIL_ENABLED=false")
 
     def _send(self, to_email: str, content: Dict[str, str]) -> bool:
         """
-        Send an email via Azure Communication Services.
+        Send an email via the Resend API.
 
         Args:
             to_email: Recipient email address
@@ -48,21 +46,20 @@ class EmailService:
             return False
 
         try:
-            message = {
-                "senderAddress": self.from_email,
-                "recipients": {
-                    "to": [{"address": to_email}],
-                },
-                "content": {
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key}"},
+                json={
+                    "from": self.from_email,
+                    "to": [to_email],
                     "subject": content["subject"],
                     "html": content["html"],
-                    "plainText": content["text"],
+                    "text": content["text"],
                 },
-            }
-
-            poller = self._client.begin_send(message)
-            result = poller.result()
-            logger.info(f"Email sent to {to_email}: {content['subject']} (id: {result['id']})")
+                timeout=10,
+            )
+            resp.raise_for_status()
+            logger.info(f"Email sent to {to_email}: {content['subject']} (id: {resp.json().get('id')})")
             return True
 
         except Exception as e:

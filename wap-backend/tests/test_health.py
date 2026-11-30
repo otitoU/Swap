@@ -24,7 +24,7 @@ def test_health_check_has_services_dict(client):
 def test_health_check_services_keys(client):
     response = client.get("/healthz")
     services = response.json()["services"]
-    expected_keys = {"cosmos_db", "azure_search", "azure_openai", "redis", "app_insights"}
+    expected_keys = {"database", "storage", "email", "redis"}
     assert expected_keys.issubset(services.keys())
 
 
@@ -53,11 +53,11 @@ def test_root_has_health_link(client):
     assert response.json().get("health") == "/healthz"
 
 
-def test_root_identifies_cosmos_as_database(client):
+def test_root_identifies_postgres_as_database(client):
     response = client.get("/")
-    assert "Cosmos" in response.json().get("database", "")
+    assert "Postgres" in response.json().get("database", "")
 
 
-def test_root_identifies_b2c_as_auth(client):
+def test_root_identifies_supabase_as_auth(client):
     response = client.get("/")
-    assert "B2C" in response.json().get("auth", "")
+    assert "Supabase" in response.json().get("auth", "")

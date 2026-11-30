@@ -1,226 +1,160 @@
-"""Unit tests for Entra External ID JWT validation (app/auth.py).
+"""Tests for Supabase JWT validation and caller checks (app/auth.py).
 
-All HTTP calls to the CIAM JWKS endpoint are mocked so these run offline.
+Tokens are signed locally with the HS256 test secret from conftest, so these run offline.
 """
 from __future__ import annotations
 
-import json
 import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from jose import jwt
+
+from app.config import settings
+
+SECRET = settings.supabase_jwt_secret
 
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def _make_fake_jwks():
-    """Return a minimal fake JWKS dict keyed by kid."""
-    return {
-        "kid1": {
-            "kty": "RSA",
-            "kid": "kid1",
-            "use": "sig",
-            "n": "somerandomvalue",
-            "e": "AQAB",
-        }
+def _token(sub: str = "user-a", **overrides) -> str:
+    claims = {
+        "sub": sub,
+        "aud": "authenticated",
+        "exp": int(time.time()) + 3600,
+        "email": f"{sub}@example.com",
+        **overrides,
     }
+    return jwt.encode(claims, SECRET, algorithm="HS256")
 
 
-def _patch_jwks(fake_keys: dict | None = None):
-    """Context manager: patches _get_jwks to return fake keys."""
-    keys = fake_keys or _make_fake_jwks()
-    return patch("app.auth._get_jwks", return_value=keys)
-
-
-# ── _jwks_url ────────────────────────────────────────────────────────────────
-
-class TestJwksUrl:
-    def test_contains_tenant_name(self):
-        from app.auth import _jwks_url
-        from app.config import Settings
-        with patch("app.auth.settings", Settings()):
-            url = _jwks_url()
-            assert "testciam" in url
-
-    def test_contains_tenant_id(self):
-        from app.auth import _jwks_url
-        from app.config import Settings
-        with patch("app.auth.settings", Settings()):
-            url = _jwks_url()
-            assert "test-tenant-id" in url
-
-    def test_contains_keys_endpoint(self):
-        from app.auth import _jwks_url
-        url = _jwks_url()
-        assert "/keys" in url
-
-    def test_uses_ciamlogin_domain(self):
-        from app.auth import _jwks_url
-        url = _jwks_url()
-        assert "ciamlogin.com" in url
-
-
-# ── _get_jwks ─────────────────────────────────────────────────────────────────
-
-class TestGetJwks:
-    def test_fetches_from_jwks_url(self):
-        import app.auth as auth_module
-        # Reset cache
-        auth_module._jwks_fetched_at = 0.0
-        auth_module._jwks_cache = {}
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {
-            "keys": [{"kid": "k1", "kty": "RSA"}]
-        }
-        with patch("app.auth.httpx.get", return_value=mock_response) as mock_get:
-            result = auth_module._get_jwks()
-            mock_get.assert_called_once()
-            assert "k1" in result
-
-    def test_uses_cache_within_ttl(self):
-        import app.auth as auth_module
-        auth_module._jwks_cache = {"k_cached": {"kid": "k_cached"}}
-        auth_module._jwks_fetched_at = time.time()  # fresh
-
-        with patch("app.auth.httpx.get") as mock_get:
-            result = auth_module._get_jwks()
-            mock_get.assert_not_called()
-            assert "k_cached" in result
-
-    def test_refreshes_after_ttl(self):
-        import app.auth as auth_module
-        auth_module._jwks_fetched_at = 0.0  # expired
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"keys": [{"kid": "refreshed"}]}
-        with patch("app.auth.httpx.get", return_value=mock_response):
-            result = auth_module._get_jwks()
-            assert "refreshed" in result
-
-
-# ── _get_public_key ───────────────────────────────────────────────────────────
-
-class TestGetPublicKey:
-    def test_raises_401_for_unknown_kid(self):
-        with _patch_jwks({}):
-            import app.auth as auth_module
-            auth_module._jwks_fetched_at = time.time()  # don't refresh
-            with pytest.raises(HTTPException) as exc_info:
-                auth_module._get_public_key("unknown_kid")
-            assert exc_info.value.status_code == 401
-
-    def test_returns_key_for_known_kid(self):
-        fake_key = {"kid": "kid1", "kty": "RSA", "n": "abc", "e": "AQAB"}
-        with patch("app.auth._get_jwks", return_value={"kid1": fake_key}):
-            with patch("app.auth.jwk.construct", return_value=MagicMock()) as mock_construct:
-                import app.auth as auth_module
-                auth_module._jwks_fetched_at = time.time()
-                result = auth_module._get_public_key("kid1")
-                mock_construct.assert_called_once_with(fake_key)
-                assert result is not None
+def _auth(sub: str = "user-a") -> dict:
+    return {"Authorization": f"Bearer {_token(sub)}"}
 
 
 # ── decode_token ──────────────────────────────────────────────────────────────
 
 class TestDecodeToken:
-    def test_raises_401_for_malformed_token(self):
+    def test_valid_hs256_token(self):
         from app.auth import decode_token
-        with pytest.raises(HTTPException) as exc_info:
-            decode_token("not.a.jwt")
-        assert exc_info.value.status_code == 401
+        assert decode_token(_token("abc"))["sub"] == "abc"
 
-    def test_raises_401_when_token_missing_kid(self):
+    def test_expired_token_rejected(self):
         from app.auth import decode_token
-        with patch("app.auth.jwt.get_unverified_header", return_value={"alg": "RS256"}):
-            with pytest.raises(HTTPException) as exc_info:
-                decode_token("header.payload.sig")
-            assert exc_info.value.status_code == 401
-            assert "kid" in exc_info.value.detail
+        with pytest.raises(HTTPException) as exc:
+            decode_token(_token(exp=int(time.time()) - 10))
+        assert exc.value.status_code == 401
 
-    def test_raises_401_for_invalid_signature(self):
+    def test_wrong_audience_rejected(self):
         from app.auth import decode_token
-        from jose import JWTError
-        with patch("app.auth.jwt.get_unverified_header", return_value={"kid": "kid1", "alg": "RS256"}):
-            with patch("app.auth._get_public_key", return_value=MagicMock()):
-                with patch("app.auth.jwt.decode", side_effect=JWTError("bad sig")):
-                    with pytest.raises(HTTPException) as exc_info:
-                        decode_token("some.token.here")
-                    assert exc_info.value.status_code == 401
+        with pytest.raises(HTTPException):
+            decode_token(_token(aud="anon"))
 
-    def test_returns_payload_for_valid_token(self):
+    def test_wrong_secret_rejected(self):
         from app.auth import decode_token
-        expected_payload = {"sub": "user123", "email": "user@example.com", "oid": "user123"}
-        with patch("app.auth.jwt.get_unverified_header", return_value={"kid": "kid1", "alg": "RS256"}):
-            with patch("app.auth._get_public_key", return_value=MagicMock()):
-                with patch("app.auth.jwt.decode", return_value=expected_payload):
-                    result = decode_token("valid.token.here")
-                    assert result["sub"] == "user123"
-                    assert result["email"] == "user@example.com"
+        bad = jwt.encode({"sub": "x", "aud": "authenticated"}, "other-secret", algorithm="HS256")
+        with pytest.raises(HTTPException):
+            decode_token(bad)
+
+    def test_garbage_rejected(self):
+        from app.auth import decode_token
+        with pytest.raises(HTTPException):
+            decode_token("not-a-jwt")
+
+    def test_unsupported_alg_rejected(self):
+        from app.auth import decode_token
+        with patch("app.auth.jwt.get_unverified_header", return_value={"alg": "none"}):
+            with pytest.raises(HTTPException) as exc:
+                decode_token("x.y.z")
+        assert "Unsupported" in exc.value.detail
+
+    def test_asymmetric_token_missing_kid(self):
+        from app.auth import decode_token
+        with patch("app.auth.jwt.get_unverified_header", return_value={"alg": "ES256"}):
+            with pytest.raises(HTTPException) as exc:
+                decode_token("x.y.z")
+        assert "kid" in exc.value.detail
+
+    def test_jwks_url_uses_supabase_url(self):
+        from app.auth import _jwks_url
+        assert _jwks_url() == "https://test.supabase.co/auth/v1/.well-known/jwks.json"
+
+    def test_unknown_kid_refreshes_then_fails(self):
+        from app import auth
+        with patch.object(auth, "_get_jwks", return_value={}) as get_jwks:
+            with pytest.raises(HTTPException):
+                auth._get_public_key("missing")
+        assert get_jwks.call_count == 2
 
 
-# ── get_current_user dependency ───────────────────────────────────────────────
+# ── require_caller (app-wide dependency) ──────────────────────────────────────
 
-class TestGetCurrentUser:
-    @pytest.mark.asyncio
-    async def test_raises_401_when_no_header(self):
-        from app.auth import get_current_user
-        with pytest.raises(HTTPException) as exc_info:
-            await get_current_user(authorization=None)
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_raises_401_for_non_bearer_scheme(self):
-        from app.auth import get_current_user
-        with pytest.raises(HTTPException) as exc_info:
-            await get_current_user(authorization="Basic dXNlcjpwYXNz")
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_raises_401_for_empty_token(self):
-        from app.auth import get_current_user
-        with pytest.raises(HTTPException) as exc_info:
-            await get_current_user(authorization="Bearer ")
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_returns_payload_for_valid_bearer(self):
-        from app.auth import get_current_user
-        payload = {"oid": "uid123", "email": "user@test.com"}
-        with patch("app.auth.decode_token", return_value=payload):
-            result = await get_current_user(authorization="Bearer sometoken")
-            assert result["oid"] == "uid123"
-
-    @pytest.mark.asyncio
-    async def test_strips_bearer_prefix(self):
-        from app.auth import get_current_user
-        with patch("app.auth.decode_token", return_value={"oid": "x"}) as mock_decode:
-            await get_current_user(authorization="Bearer mytoken123")
-            mock_decode.assert_called_once_with("mytoken123")
+@pytest.fixture
+def auth_client(client):
+    """Same mocked client as router tests, but with auth enforcement on."""
+    with patch.object(settings, "auth_enabled", True), patch.object(settings, "admin_uids", "admin-1"):
+        yield client
 
 
-# ── get_current_user_optional ─────────────────────────────────────────────────
+class TestRequireCaller:
+    def test_public_paths_need_no_token(self, auth_client):
+        assert auth_client.get("/healthz").status_code == 200
+        assert auth_client.get("/").status_code == 200
 
-class TestGetCurrentUserOptional:
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_header(self):
-        from app.auth import get_current_user_optional
-        result = await get_current_user_optional(authorization=None)
-        assert result is None
+    def test_missing_token_is_401(self, auth_client):
+        assert auth_client.get("/notifications", params={"uid": "user-a"}).status_code == 401
 
-    @pytest.mark.asyncio
-    async def test_returns_none_on_invalid_token(self):
-        from app.auth import get_current_user_optional
-        with patch("app.auth.decode_token", side_effect=HTTPException(status_code=401, detail="bad")):
-            result = await get_current_user_optional(authorization="Bearer badtoken")
-            assert result is None
+    def test_query_uid_must_match_caller(self, auth_client):
+        r = auth_client.get("/conversations", params={"uid": "user-b"}, headers=_auth("user-a"))
+        assert r.status_code == 403
 
-    @pytest.mark.asyncio
-    async def test_returns_payload_for_valid_token(self):
-        from app.auth import get_current_user_optional
-        payload = {"oid": "u1", "email": "u@test.com"}
-        with patch("app.auth.decode_token", return_value=payload):
-            result = await get_current_user_optional(authorization="Bearer goodtoken")
-            assert result is not None
-            assert result["oid"] == "u1"
+    def test_query_uid_matching_caller_passes(self, auth_client):
+        r = auth_client.get("/conversations", params={"uid": "user-a"}, headers=_auth("user-a"))
+        assert r.status_code == 200
+
+    def test_requester_uid_must_match_caller(self, auth_client):
+        r = auth_client.post(
+            "/swap-requests",
+            params={"requester_uid": "user-b"},
+            json={"recipient_uid": "user-c"},
+            headers=_auth("user-a"),
+        )
+        assert r.status_code == 403
+
+    def test_can_read_someone_elses_profile(self, auth_client, store):
+        store.create_profile("user-b", {"email": "b@example.com"})
+        r = auth_client.get("/profiles/user-b", headers=_auth("user-a"))
+        assert r.status_code == 200
+
+    def test_cannot_edit_someone_elses_profile(self, auth_client):
+        r = auth_client.patch("/profiles/user-b", json={"bio": "hi"}, headers=_auth("user-a"))
+        assert r.status_code == 403
+
+    def test_cannot_delete_someone_elses_profile(self, auth_client):
+        assert auth_client.delete("/profiles/user-b", headers=_auth("user-a")).status_code == 403
+
+    def test_body_uid_must_match_caller(self, auth_client):
+        r = auth_client.post(
+            "/profiles/upsert",
+            json={"uid": "user-b", "email": "b@example.com"},
+            headers=_auth("user-a"),
+        )
+        assert r.status_code == 403
+
+    def test_skill_read_allows_poster_uid(self, auth_client):
+        with patch("app.routers.skills.get_db", return_value=MagicMock(get_skill=lambda *a: None)):
+            r = auth_client.get("/skills/s1", params={"uid": "poster"}, headers=_auth("user-a"))
+        assert r.status_code == 404  # got past the caller check
+
+    def test_skill_delete_requires_poster_to_be_caller(self, auth_client):
+        r = auth_client.delete("/skills/s1", params={"uid": "poster"}, headers=_auth("user-a"))
+        assert r.status_code == 403
+
+    def test_admin_route_requires_admin(self, auth_client):
+        r = auth_client.post("/profiles/admin/grant-credits", headers=_auth("user-a"))
+        assert r.status_code == 403
+
+    def test_admin_route_allows_admin(self, auth_client):
+        with patch("app.routers.profiles.get_db", return_value=MagicMock(list_profiles=lambda limit: [])):
+            r = auth_client.post("/profiles/admin/grant-credits", headers=_auth("admin-1"))
+        assert r.status_code == 200

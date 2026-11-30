@@ -341,8 +341,8 @@ Why harmonic mean? Penalizes lopsided matches:
 | Endpoint            | Avg Latency | Notes                             |
 | ------------------- | ----------- | --------------------------------- |
 | `/healthz`          | ~1ms        | Connection check only             |
-| `/profiles/upsert`  | ~150ms      | Firestore + Azure AI Search write |
-| `/profiles/{uid}`   | ~20ms       | Firestore read                    |
+| `/profiles/upsert`  | ~150ms      | Postgres + pgvector write |
+| `/profiles/{uid}`   | ~20ms       | Postgres read                     |
 | `/search`           | ~80ms       | ML inference + vector search      |
 | `/match/reciprocal` | ~120ms      | Dual vector search                |
 

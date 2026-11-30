@@ -1,4 +1,4 @@
-"""Unit tests for EmailService (Azure Communication Services mocked)."""
+"""Unit tests for EmailService (Resend HTTP API mocked)."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -6,58 +6,50 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-def _make_email_service(enabled: bool = True, conn_string: str = "endpoint=https://test.communication.azure.com/;accesskey=dGVzdA=="):
-    """Create an EmailService with ACS mocked."""
+@pytest.fixture(autouse=True)
+def mock_http():
+    """Patch the HTTP client so no test talks to the Resend API."""
+    with patch("app.email_service.httpx") as http:
+        http.post.return_value.json.return_value = {"id": "test-email-id"}
+        yield http
+
+
+def _make_email_service(enabled: bool = True, api_key: str = "re_test_key"):
+    """Create an EmailService with Resend settings mocked."""
     import app.email_service as module
     module._email_service = None
 
     with patch("app.email_service.settings") as mock_settings:
-        mock_settings.azure_comm_connection_string = conn_string if enabled else None
+        mock_settings.resend_api_key = api_key if enabled else None
         mock_settings.email_enabled = enabled
         mock_settings.email_from = "noreply@example.com"
         mock_settings.app_url = "https://example.com"
 
-        mock_client = MagicMock()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "test-email-id"}
-        mock_client.begin_send.return_value = mock_poller
-
-        if enabled:
-            with patch("azure.communication.email.EmailClient") as mock_cls:
-                mock_cls.from_connection_string.return_value = mock_client
-                from app.email_service import EmailService
-                svc = EmailService()
-                return svc, mock_client
-        else:
-            from app.email_service import EmailService
-            svc = EmailService()
-            return svc, mock_client
+        from app.email_service import EmailService
+        return EmailService()
 
 
 # ── Initialization ─────────────────────────────────────────────────────────────
 
 class TestEmailServiceInit:
-    def test_enabled_when_connection_string_present(self):
-        svc, _ = _make_email_service(enabled=True)
+    def test_enabled_when_api_key_present(self):
+        svc = _make_email_service(enabled=True)
         assert svc.enabled is True
 
-    def test_disabled_when_no_connection_string(self):
-        svc, _ = _make_email_service(enabled=False)
+    def test_disabled_when_no_api_key(self):
+        svc = _make_email_service(enabled=False)
         assert svc.enabled is False
 
     def test_from_email_set(self):
-        svc, _ = _make_email_service()
+        svc = _make_email_service()
         assert svc.from_email == "noreply@example.com"
 
 
 # ── _send (internal) ─────────────────────────────────────────────────────────
 
 class TestSend:
-    def test_sends_when_enabled(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "abc"}
-        mock_client.begin_send.return_value = mock_poller
+    def test_sends_when_enabled(self, mock_http):
+        svc = _make_email_service()
 
         result = svc._send("user@example.com", {
             "subject": "Test",
@@ -66,48 +58,42 @@ class TestSend:
         })
 
         assert result is True
-        mock_client.begin_send.assert_called_once()
+        mock_http.post.assert_called_once()
 
-    def test_returns_false_when_disabled(self):
-        svc, mock_client = _make_email_service(enabled=False)
+    def test_returns_false_when_disabled(self, mock_http):
+        svc = _make_email_service(enabled=False)
         result = svc._send("user@example.com", {
             "subject": "Test", "html": "<p>Hi</p>", "text": "Hi",
         })
         assert result is False
-        mock_client.begin_send.assert_not_called()
+        mock_http.post.assert_not_called()
 
-    def test_returns_false_on_exception(self):
-        svc, mock_client = _make_email_service()
-        mock_client.begin_send.side_effect = Exception("ACS API error")
+    def test_returns_false_on_exception(self, mock_http):
+        svc = _make_email_service()
+        mock_http.post.side_effect = Exception("Resend API error")
 
         result = svc._send("user@example.com", {
             "subject": "Test", "html": "<p>Hi</p>", "text": "Hi",
         })
         assert result is False
 
-    def test_sends_to_correct_recipient(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "x"}
-        mock_client.begin_send.return_value = mock_poller
+    def test_sends_to_correct_recipient(self, mock_http):
+        svc = _make_email_service()
 
         svc._send("specific@example.com", {
             "subject": "Sub", "html": "<p>H</p>", "text": "H",
         })
 
-        message = mock_client.begin_send.call_args[0][0]
-        assert message["recipients"]["to"][0]["address"] == "specific@example.com"
-        assert message["senderAddress"] == "noreply@example.com"
+        message = mock_http.post.call_args.kwargs["json"]
+        assert message["to"] == ["specific@example.com"]
+        assert message["from"] == "noreply@example.com"
 
 
 # ── send_welcome ──────────────────────────────────────────────────────────────
 
 class TestSendWelcome:
-    def test_sends_welcome_email(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "w1"}
-        mock_client.begin_send.return_value = mock_poller
+    def test_sends_welcome_email(self, mock_http):
+        svc = _make_email_service()
 
         result = svc.send_welcome(
             to_email="new@example.com",
@@ -116,13 +102,10 @@ class TestSendWelcome:
             services_needed="Guitar",
         )
         assert result is True
-        mock_client.begin_send.assert_called_once()
+        mock_http.post.assert_called_once()
 
     def test_handles_none_user_name(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "w2"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         result = svc.send_welcome(to_email="new@example.com")
         assert result is True
@@ -132,10 +115,7 @@ class TestSendWelcome:
 
 class TestSendSwapRequestNotification:
     def test_sends_notification(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "sr1"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         result = svc.send_swap_request_notification(
             to_email="recipient@example.com",
@@ -149,10 +129,7 @@ class TestSendSwapRequestNotification:
         assert result is True
 
     def test_handles_none_message(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "sr2"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         result = svc.send_swap_request_notification(
             to_email="r@example.com",
@@ -170,10 +147,7 @@ class TestSendSwapRequestNotification:
 
 class TestSendSwapResponseNotification:
     def test_sends_accepted_notification(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "acc1"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         result = svc.send_swap_response_notification(
             to_email="requester@example.com",
@@ -185,10 +159,7 @@ class TestSendSwapResponseNotification:
         assert result is True
 
     def test_sends_declined_notification(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "dec1"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         result = svc.send_swap_response_notification(
             to_email="requester@example.com",
@@ -203,10 +174,7 @@ class TestSendSwapResponseNotification:
 
 class TestSendNewMessageNotification:
     def test_sends_on_first_message(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "msg1"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
 
         # Mock a disabled (no-op) cache
         mock_cache = MagicMock()
@@ -224,8 +192,8 @@ class TestSendNewMessageNotification:
 
         assert result is True
 
-    def test_debounced_when_recently_sent(self):
-        svc, mock_client = _make_email_service()
+    def test_debounced_when_recently_sent(self, mock_http):
+        svc = _make_email_service()
         mock_cache = MagicMock()
         mock_cache.get.return_value = "1"  # Debounce key exists
 
@@ -240,13 +208,10 @@ class TestSendNewMessageNotification:
             )
 
         assert result is False
-        mock_client.begin_send.assert_not_called()
+        mock_http.post.assert_not_called()
 
     def test_sets_debounce_key_after_successful_send(self):
-        svc, mock_client = _make_email_service()
-        mock_poller = MagicMock()
-        mock_poller.result.return_value = {"id": "msg2"}
-        mock_client.begin_send.return_value = mock_poller
+        svc = _make_email_service()
         mock_cache = MagicMock()
         mock_cache.get.return_value = None
 
@@ -275,7 +240,7 @@ class TestGetEmailService:
         module._email_service = None
         try:
             with patch("app.email_service.settings") as s:
-                s.azure_comm_connection_string = None
+                s.resend_api_key = None
                 s.email_enabled = False
                 s.email_from = "x@x.com"
                 svc1 = module.get_email_service()

@@ -5,9 +5,9 @@ from typing import List
 from fastapi import APIRouter, HTTPException, Query
 
 from app.schemas import SkillCreate, SkillUpdate, SkillResponse
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 from app.embeddings import get_embedding_service
-from app.azure_search import get_skills_search_service
+from app.vector_search import get_skills_search_service
 from app.cache import get_cache_service
 
 router = APIRouter(prefix="/skills", tags=["skills"])
@@ -26,14 +26,14 @@ def _build_embedding_text(data: dict) -> str:
     return text
 
 
-def _rebuild_profile_skills(cosmos, uid: str) -> None:
+def _rebuild_profile_skills(db, uid: str) -> None:
     """Rebuild the profile skills_to_offer string from individual skill docs."""
-    skills = cosmos.get_skills_by_user(uid)
+    skills = db.get_skills_by_user(uid)
     skill_strings = [
         f"{s['title']} ({s.get('difficulty', '')})" for s in skills if s.get("title")
     ]
     skills_to_offer = ", ".join(skill_strings) if skill_strings else ""
-    cosmos.update_profile(uid, {"skills_to_offer": skills_to_offer})
+    db.update_profile(uid, {"skills_to_offer": skills_to_offer})
 
 
 @router.post("", response_model=SkillResponse)
@@ -42,18 +42,18 @@ def create_skill(
     uid: str = Query(..., description="UID of the user posting the skill"),
 ):
     """Create a new skill and index it for search."""
-    cosmos = get_cosmos_service()
+    db = get_db()
     embedding_service = get_embedding_service()
     skills_search = get_skills_search_service()
 
     # Verify user exists
-    profile = cosmos.get_profile(uid)
+    profile = db.get_profile(uid)
     if not profile:
         raise HTTPException(status_code=404, detail="User profile not found")
 
-    # Create skill doc in Cosmos
+    # Create skill doc in the database
     skill_data = skill.model_dump()
-    skill_doc = cosmos.create_skill(uid, skill_data)
+    skill_doc = db.create_skill(uid, skill_data)
 
     # Generate embedding and upsert to search index
     embed_text = _build_embedding_text(skill_doc)
@@ -83,7 +83,7 @@ def create_skill(
     )
 
     # Update profile skills_to_offer for backward compat
-    _rebuild_profile_skills(cosmos, uid)
+    _rebuild_profile_skills(db, uid)
 
     return SkillResponse(**skill_doc)
 
@@ -95,21 +95,21 @@ def update_skill(
     uid: str = Query(..., description="UID of the skill poster"),
 ):
     """Update an existing skill and re-index it for search."""
-    cosmos = get_cosmos_service()
+    db = get_db()
     embedding_service = get_embedding_service()
     skills_search = get_skills_search_service()
 
     # Verify user exists
-    profile = cosmos.get_profile(uid)
+    profile = db.get_profile(uid)
     if not profile:
         raise HTTPException(status_code=404, detail="User profile not found")
 
-    # Update skill doc in Cosmos (only non-None fields)
+    # Update skill doc in the database (only non-None fields)
     update_data = skill.model_dump(exclude_none=True)
     if not update_data:
         raise HTTPException(status_code=400, detail="No fields to update")
 
-    updated_doc = cosmos.update_skill(skill_id, uid, update_data)
+    updated_doc = db.update_skill(skill_id, uid, update_data)
     if not updated_doc:
         raise HTTPException(status_code=404, detail="Skill not found")
 
@@ -141,7 +141,7 @@ def update_skill(
     )
 
     # Rebuild profile skills_to_offer for backward compat
-    _rebuild_profile_skills(cosmos, uid)
+    _rebuild_profile_skills(db, uid)
 
     return SkillResponse(**updated_doc)
 
@@ -149,8 +149,8 @@ def update_skill(
 @router.get("/user/{uid}", response_model=List[SkillResponse])
 def get_skills_by_user(uid: str):
     """List all skills posted by a user."""
-    cosmos = get_cosmos_service()
-    skills = cosmos.get_skills_by_user(uid)
+    db = get_db()
+    skills = db.get_skills_by_user(uid)
     return [SkillResponse(**s) for s in skills]
 
 
@@ -160,8 +160,8 @@ def get_skill(
     uid: str = Query(..., description="UID of the skill poster (partition key)"),
 ):
     """Get a single skill by ID."""
-    cosmos = get_cosmos_service()
-    skill = cosmos.get_skill(skill_id, uid)
+    db = get_db()
+    skill = db.get_skill(skill_id, uid)
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
     return SkillResponse(**skill)
@@ -172,19 +172,19 @@ def delete_skill(
     skill_id: str,
     uid: str = Query(..., description="UID of the skill poster"),
 ):
-    """Delete a skill from Cosmos and search index."""
-    cosmos = get_cosmos_service()
+    """Delete a skill from the database and search index."""
+    db = get_db()
     skills_search = get_skills_search_service()
 
-    skill = cosmos.get_skill(skill_id, uid)
+    skill = db.get_skill(skill_id, uid)
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
 
-    cosmos.delete_skill(skill_id, uid)
+    db.delete_skill(skill_id, uid)
     skills_search.delete_skill(skill_id)
 
     # Rebuild profile skills_to_offer
-    _rebuild_profile_skills(cosmos, uid)
+    _rebuild_profile_skills(db, uid)
 
     return {"message": "Skill deleted"}
 
@@ -198,24 +198,7 @@ def dedup_skills_index():
     Also flushes skill search cache after dedup.
     """
     skills_search = get_skills_search_service()
-    client = skills_search.search_client
-
-    # Fetch all documents
-    results = client.search(
-        search_text="*",
-        select=["id", "skill_id", "posted_by", "title", "poster_name"],
-        top=1000,
-    )
-
-    docs = [
-        {
-            "id": r["id"],
-            "posted_by": r.get("posted_by", ""),
-            "title": r.get("title", ""),
-            "poster_name": r.get("poster_name", ""),
-        }
-        for r in results
-    ]
+    docs = skills_search.list_all()
 
     # Pass 1: Group by (posted_by, title)
     groups: dict = defaultdict(list)
@@ -248,8 +231,7 @@ def dedup_skills_index():
         cache_service.clear_pattern("skill_search:*")
         return {"message": "No duplicates found", "total_docs": len(docs)}
 
-    for i in range(0, len(to_delete), 100):
-        client.delete_documents(to_delete[i:i + 100])
+    skills_search.delete_skills([d["id"] for d in to_delete])
 
     # Flush skill search cache so stale results with duplicates are cleared
     cache_service = get_cache_service()

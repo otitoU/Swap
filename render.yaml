@@ -1,0 +1,32 @@
+# Render Blueprint for the $wap API (free web service).
+# Render → New → Blueprint → pick this repo. Fill the `sync: false` values in the dashboard.
+services:
+  - type: web
+    name: swap-api
+    runtime: docker
+    plan: free
+    rootDir: wap-backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false # Supabase → Connect → Transaction pooler URI (port 6543)
+      - key: SUPABASE_URL
+        sync: false # https://<project-ref>.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false # Supabase → Project Settings → API keys (secret / service_role)
+      - key: SUPABASE_JWT_SECRET
+        sync: false # only if the project still signs tokens with the legacy HS256 secret
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "$wap <onboarding@resend.dev>"
+      - key: CORS_ORIGINS
+        sync: false # e.g. https://swap.pages.dev
+      - key: APP_URL
+        sync: false # same as the frontend URL
+      - key: ADMIN_UIDS
+        sync: false # comma-separated Supabase user ids allowed to call /admin routes
+      - key: DATABASE_POOL_SIZE
+        value: "3"

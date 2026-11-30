@@ -1,7 +1,8 @@
 """Pytest configuration and shared fixtures.
 
-All external services (Cosmos DB, Azure Search, Redis, ACS Email, OpenAI) are
-mocked so tests run fully offline with no credentials.
+All external services (Postgres, vector search, Redis, email, embeddings) are
+mocked so tests run fully offline with no credentials. tests/test_database.py
+is the exception: it runs against a real Postgres when TEST_DATABASE_URL is set.
 """
 from __future__ import annotations
 
@@ -17,64 +18,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-# ── Mock Azure SDKs if not installed (dev/CI environments) ────────────────────
-
-def _install_azure_mocks():
-    """Pre-populate sys.modules with stubs for Azure SDKs so import succeeds."""
-    _azure = MagicMock()
-
-    # Cosmos exceptions must be real exception subclasses for try/except
-    _azure.cosmos.exceptions.CosmosResourceNotFoundError = type(
-        "CosmosResourceNotFoundError", (Exception,), {}
-    )
-    _azure.cosmos.exceptions.CosmosHttpResponseError = type(
-        "CosmosHttpResponseError", (Exception,), {}
-    )
-
-    for mod_path in [
-        "azure", "azure.cosmos", "azure.cosmos.exceptions",
-        "azure.core", "azure.core.credentials",
-        "azure.search", "azure.search.documents",
-        "azure.search.documents.indexes",
-        "azure.search.documents.indexes.models",
-        "azure.search.documents.models",
-        "azure.identity",
-        "azure.communication", "azure.communication.email",
-        "azure.storage", "azure.storage.blob",
-    ]:
-        parts = mod_path.split(".")
-        obj = _azure
-        for p in parts[1:]:
-            obj = getattr(obj, p)
-        sys.modules.setdefault(mod_path, obj)
-
-if "azure.cosmos" not in sys.modules:
-    _install_azure_mocks()
-
-
 # ── Environment (module-level so env vars are set before settings singleton) ──
 os.environ.setdefault("DEBUG", "true")
 os.environ.setdefault("REDIS_ENABLED", "false")
 os.environ.setdefault("EMAIL_ENABLED", "false")
-os.environ.setdefault("COSMOS_CONNECTION_STRING", "AccountEndpoint=https://test.documents.azure.com:443/;AccountKey=dGVzdA==;")
-os.environ.setdefault("AZURE_OPENAI_ENDPOINT", "https://test.openai.azure.com/")
-os.environ.setdefault("AZURE_OPENAI_API_KEY", "test-openai-key")
-os.environ.setdefault("AZURE_SEARCH_ENDPOINT", "https://test.search.windows.net")
-os.environ.setdefault("AZURE_SEARCH_API_KEY", "test-search-key")
-os.environ.setdefault("AZURE_ENTRA_TENANT_NAME", "testciam")
-os.environ.setdefault("AZURE_ENTRA_TENANT_ID", "test-tenant-id")
-os.environ.setdefault("AZURE_ENTRA_CLIENT_ID", "test-client-id")
-os.environ.setdefault("AZURE_ENTRA_AUDIENCE", "api://swap-api/access_as_user")
+os.environ.setdefault("AUTH_ENABLED", "false")  # tests/test_auth.py turns it on per test
+os.environ.setdefault("SUPABASE_URL", "https://test.supabase.co")
+os.environ.setdefault("SUPABASE_JWT_SECRET", "test-jwt-secret-that-is-long-enough-123")
 
 
-# ── In-memory Cosmos-compatible store ─────────────────────────────────────────
+# ── In-memory database-compatible store ─────────────────────────────────────────
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 class InMemoryStore:
-    """Dict-backed store that implements the CosmosService interface."""
+    """Dict-backed store that implements the DatabaseService interface."""
 
     def __init__(self):
         self._profiles: Dict[str, Dict] = {}
@@ -310,9 +270,9 @@ def mock_search_service():
 @pytest.fixture(scope="session")
 def mock_embedding_service():
     svc = MagicMock()
-    svc.encode.return_value = [0.1] * 1536
-    svc.encode_batch.return_value = [[0.1] * 1536]
-    svc.dimension = 1536
+    svc.encode.return_value = [0.1] * 384
+    svc.encode_batch.return_value = [[0.1] * 384]
+    svc.dimension = 384
     return svc
 
 
@@ -320,19 +280,19 @@ def mock_embedding_service():
 def client(store, mock_search_service, mock_embedding_service):
     """Test client with all external services mocked."""
     with (
-        patch("app.cosmos_db.get_cosmos_service", return_value=store),
-        patch("app.azure_search.get_azure_search_service", return_value=mock_search_service),
+        patch("app.database.get_db", return_value=store),
+        patch("app.vector_search.get_profile_search_service", return_value=mock_search_service),
         patch("app.embeddings.get_embedding_service", return_value=mock_embedding_service),
-        patch("app.routers.profiles.get_cosmos_service", return_value=store),
-        patch("app.routers.profiles.get_azure_search_service", return_value=mock_search_service),
+        patch("app.routers.profiles.get_db", return_value=store),
+        patch("app.routers.profiles.get_profile_search_service", return_value=mock_search_service),
         patch("app.routers.profiles.get_embedding_service", return_value=mock_embedding_service),
-        patch("app.routers.swap_requests.get_cosmos_service", return_value=store),
-        patch("app.routers.messages.get_cosmos_service", return_value=store),
-        patch("app.routers.moderation.get_cosmos_service", return_value=store),
+        patch("app.routers.swap_requests.get_db", return_value=store),
+        patch("app.routers.messages.get_db", return_value=store),
+        patch("app.routers.moderation.get_db", return_value=store),
         patch("app.routers.profiles.get_email_service", return_value=MagicMock()),
         patch("app.routers.swap_requests.get_email_service", return_value=MagicMock()),
         patch("app.routers.messages.get_email_service", return_value=MagicMock()),
-        patch("app.routers.messages.get_blob_service", return_value=MagicMock()),
+        patch("app.routers.messages.get_storage_service", return_value=MagicMock()),
     ):
         from app.main import app
         yield TestClient(app, raise_server_exceptions=True)

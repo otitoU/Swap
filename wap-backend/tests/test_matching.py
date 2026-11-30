@@ -22,7 +22,7 @@ class TestComputeReciprocalMatches:
         mock_emb, mock_srch = self._mock_services()
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             result = compute_reciprocal_matches("Python", "Guitar", limit=5)
@@ -32,7 +32,7 @@ class TestComputeReciprocalMatches:
         mock_emb, mock_srch = self._mock_services([], [])
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             result = compute_reciprocal_matches("Python", "Guitar")
@@ -42,7 +42,7 @@ class TestComputeReciprocalMatches:
         mock_emb, mock_srch = self._mock_services()
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             compute_reciprocal_matches("Python", "Guitar")
@@ -52,7 +52,7 @@ class TestComputeReciprocalMatches:
         mock_emb, mock_srch = self._mock_services()
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             compute_reciprocal_matches("Python", "Guitar")
@@ -82,7 +82,7 @@ class TestComputeReciprocalMatches:
 
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             result = compute_reciprocal_matches("Python", "Guitar")
@@ -108,7 +108,7 @@ class TestComputeReciprocalMatches:
 
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             result = compute_reciprocal_matches("Python", "Guitar")
@@ -135,7 +135,7 @@ class TestComputeReciprocalMatches:
 
         with (
             patch("app.matching.get_embedding_service", return_value=mock_emb),
-            patch("app.matching.get_azure_search_service", return_value=mock_srch),
+            patch("app.matching.get_profile_search_service", return_value=mock_srch),
         ):
             from app.matching import compute_reciprocal_matches
             result = compute_reciprocal_matches("Python", "Guitar", limit=3)

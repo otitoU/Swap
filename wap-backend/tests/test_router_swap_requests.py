@@ -1,4 +1,4 @@
-"""Tests for /swap-requests router (Cosmos mocked via conftest InMemoryStore)."""
+"""Tests for /swap-requests router (database mocked via conftest InMemoryStore)."""
 from __future__ import annotations
 
 from datetime import datetime

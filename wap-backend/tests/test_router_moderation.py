@@ -1,4 +1,4 @@
-"""Tests for /moderation router (Cosmos mocked via conftest InMemoryStore)."""
+"""Tests for /moderation router (database mocked via conftest InMemoryStore)."""
 from __future__ import annotations
 
 import pytest

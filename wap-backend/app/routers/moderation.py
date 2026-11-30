@@ -11,7 +11,7 @@ from app.schemas import (
     ReportResponse,
     ConversationStatus,
 )
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 
 router = APIRouter(prefix="/moderation", tags=["moderation"])
 
@@ -34,21 +34,21 @@ def block_user(
     Block another user.
 
     Effects:
-    1. Creates block record in Cosmos DB
+    1. Creates block record in the database
     2. Updates any shared conversation status to 'blocked'
     3. Prevents future swap requests between users
     4. Prevents messaging
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
     if uid == block.blocked_uid:
         raise HTTPException(status_code=400, detail="Cannot block yourself")
 
-    existing = cosmos.get_block(uid, block.blocked_uid)
+    existing = db.get_block(uid, block.blocked_uid)
     if existing:
         raise HTTPException(status_code=400, detail="User is already blocked")
 
-    block_doc = cosmos.create_block(
+    block_doc = db.create_block(
         blocker_uid=uid,
         data={
             "blocker_uid": uid,
@@ -58,10 +58,10 @@ def block_user(
     )
 
     # Update any shared conversations to blocked status
-    conversations = cosmos.query_conversations_for_user(uid)
+    conversations = db.query_conversations_for_user(uid)
     for conv in conversations:
         if block.blocked_uid in conv.get("participant_uids", []):
-            cosmos.update_conversation(
+            db.update_conversation(
                 conv["id"],
                 {"status": ConversationStatus.blocked.value},
             )
@@ -87,22 +87,22 @@ def unblock_user(
     1. Removes block record
     2. Restores conversation status to 'active' (if the other user hasn't also blocked)
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
-    block = cosmos.get_block(uid, blocked_uid)
+    block = db.get_block(uid, blocked_uid)
     if not block:
         raise HTTPException(status_code=404, detail="Block not found")
 
-    cosmos.delete_block(block["id"], uid)
+    db.delete_block(block["id"], uid)
 
     # Only restore conversations if the reverse block doesn't exist either
-    reverse_block = cosmos.get_block(blocked_uid, uid)
+    reverse_block = db.get_block(blocked_uid, uid)
     if not reverse_block:
-        conversations = cosmos.query_conversations_for_user(uid)
+        conversations = db.query_conversations_for_user(uid)
         for conv in conversations:
             if blocked_uid in conv.get("participant_uids", []):
                 if conv.get("status") == ConversationStatus.blocked.value:
-                    cosmos.update_conversation(conv["id"], {"status": ConversationStatus.active.value})
+                    db.update_conversation(conv["id"], {"status": ConversationStatus.active.value})
 
     return {"message": "User unblocked", "blocked_uid": blocked_uid}
 
@@ -112,8 +112,8 @@ def list_blocked_users(
     uid: str = Query(..., description="UID of the user"),
 ):
     """List all users blocked by this user."""
-    cosmos = get_cosmos_service()
-    blocks = cosmos.list_blocks_by_user(uid)
+    db = get_db()
+    blocks = db.list_blocks_by_user(uid)
 
     return [
         BlockResponse(
@@ -135,15 +135,15 @@ def report_user(
     """
     Report a user for policy violation.
 
-    - Creates report in Cosmos DB for admin review
+    - Creates report in the database for admin review
     - Optionally includes message context
     """
-    cosmos = get_cosmos_service()
+    db = get_db()
 
     if uid == report.reported_uid:
         raise HTTPException(status_code=400, detail="Cannot report yourself")
 
-    cosmos.create_report(
+    db.create_report(
         reporter_uid=uid,
         data={
             "reporter_uid": uid,
@@ -171,8 +171,8 @@ def list_my_reports(
     uid: str = Query(..., description="UID of the user"),
 ):
     """List reports submitted by this user."""
-    cosmos = get_cosmos_service()
-    reports = cosmos.list_user_reports(uid)
+    db = get_db()
+    reports = db.list_user_reports(uid)
 
     return [
         {

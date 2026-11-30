@@ -10,7 +10,7 @@ class ProfileBase(BaseModel):
     """Base profile fields - matches Flutter AppUser model."""
     
     # Auth fields
-    uid: str = Field(..., description="User UID (Azure AD B2C object ID)")
+    uid: str = Field(..., description="User UID (Supabase Auth user id)")
     email: EmailStr = Field(..., description="User email")
     display_name: Optional[str] = Field(None, description="Display name")
     photo_url: Optional[str] = Field(None, description="Profile photo URL")
@@ -72,7 +72,7 @@ class ProfileResponse(ProfileBase):
         from_attributes = True
         json_schema_extra = {
             "example": {
-                "uid": "b2c_user_abc123",
+                "uid": "5f1c2a9e-0000-4000-8000-000000000001",
                 "email": "alice@example.com",
                 "display_name": "Alice Smith",
                 "photo_url": "https://example.com/photo.jpg",

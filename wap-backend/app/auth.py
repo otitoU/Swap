@@ -1,7 +1,9 @@
-"""Microsoft Entra External ID (CIAM) JWT validation middleware.
+"""Supabase Auth JWT validation and caller checks.
 
-Validates Bearer tokens issued by the Entra External ID tenant.
-JWKS keys are fetched once and cached; they auto-refresh on key-ID mismatch.
+Supabase signs access tokens either with asymmetric keys published at
+`{SUPABASE_URL}/auth/v1/.well-known/jwks.json` (ES256/RS256, the default for new
+projects) or with the legacy shared JWT secret (HS256). Both are supported.
+The user's id is the token's `sub` claim.
 
 Usage in a FastAPI route:
     from app.auth import get_current_user
@@ -13,24 +15,21 @@ Usage in a FastAPI route:
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Dict, Optional
 
 import httpx
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Header, HTTPException, Request, status
 from jose import JWTError, jwk, jwt
-from jose.utils import base64url_decode
 
 from app.config import settings
 
-# ── Entra External ID discovery / JWKS ────────────────────────────────────────
+# ── JWKS ──────────────────────────────────────────────────────────────────────
+
 
 def _jwks_url() -> str:
-    return (
-        f"https://{settings.azure_entra_tenant_name}.ciamlogin.com"
-        f"/{settings.azure_entra_tenant_id}"
-        f"/discovery/v2.0/keys"
-    )
+    return f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
 
 
 _jwks_cache: Dict[str, Any] = {}
@@ -65,8 +64,9 @@ def _get_public_key(kid: str):
 
 # ── Token validation ──────────────────────────────────────────────────────────
 
+
 def decode_token(token: str) -> Dict[str, Any]:
-    """Decode and validate an Entra External ID JWT. Raises HTTPException on failure."""
+    """Decode and validate a Supabase access token. Raises HTTPException on failure."""
     try:
         header = jwt.get_unverified_header(token)
     except JWTError as exc:
@@ -75,21 +75,34 @@ def decode_token(token: str) -> Dict[str, Any]:
             detail=f"Invalid token header: {exc}",
         )
 
-    kid = header.get("kid")
-    if not kid:
+    alg = header.get("alg")
+    if alg == "HS256":
+        if not settings.supabase_jwt_secret:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="HS256 tokens are not accepted (SUPABASE_JWT_SECRET not set)",
+            )
+        key: Any = settings.supabase_jwt_secret
+    elif alg in ("ES256", "RS256"):
+        kid = header.get("kid")
+        if not kid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token header missing 'kid'",
+            )
+        key = _get_public_key(kid)
+    else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token header missing 'kid'",
+            detail=f"Unsupported token algorithm: {alg}",
         )
-
-    public_key = _get_public_key(kid)
 
     try:
         payload = jwt.decode(
             token,
-            public_key,
-            algorithms=["RS256"],
-            audience=settings.azure_entra_audience,
+            key,
+            algorithms=[alg],
+            audience=settings.supabase_jwt_audience,
             options={"verify_exp": True},
         )
     except JWTError as exc:
@@ -98,26 +111,21 @@ def decode_token(token: str) -> Dict[str, Any]:
             detail=f"Token validation failed: {exc}",
         )
 
+    if not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token missing 'sub'",
+        )
     return payload
 
 
-# ── FastAPI dependency ────────────────────────────────────────────────────────
-
-async def get_current_user(
-    authorization: Optional[str] = Header(default=None),
-) -> Dict[str, Any]:
-    """FastAPI dependency that extracts and validates the Bearer token.
-
-    Returns the decoded JWT payload (includes 'sub' / 'oid', 'email', etc.).
-    Raises HTTP 401 if the header is missing or the token is invalid.
-    """
+def _token_from_header(authorization: Optional[str]) -> str:
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authorization header required",
             headers={"WWW-Authenticate": "Bearer"},
         )
-
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(
@@ -125,20 +133,89 @@ async def get_current_user(
             detail="Authorization header must be 'Bearer <token>'",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return token
 
-    return decode_token(token)
+
+# ── FastAPI dependencies ──────────────────────────────────────────────────────
+
+
+async def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """FastAPI dependency that extracts and validates the Bearer token.
+
+    Returns the decoded JWT payload (includes 'sub', 'email', etc.).
+    Raises HTTP 401 if the header is missing or the token is invalid.
+    """
+    return decode_token(_token_from_header(authorization))
 
 
 async def get_current_user_optional(
     authorization: Optional[str] = Header(default=None),
 ) -> Optional[Dict[str, Any]]:
-    """Same as get_current_user but returns None instead of raising 401.
-
-    Use for endpoints that work with or without authentication.
-    """
+    """Same as get_current_user but returns None instead of raising 401."""
     if not authorization:
         return None
     try:
         return await get_current_user(authorization)
     except HTTPException:
         return None
+
+
+# Query/body fields that name the caller. If present they must match the token.
+_CALLER_FIELDS = ("uid", "requester_uid")
+
+# Routes where a `uid` query param names someone else (the skill's poster).
+_READ_OTHERS_UID = {("GET", "/skills/{skill_id}")}
+
+
+def _forbidden(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def require_caller(request: Request) -> Optional[Dict[str, Any]]:
+    """App-wide dependency: authenticate the caller and stop them acting as anyone else.
+
+    The routers take the acting user's uid from the query string, path or body.
+    This checks every such uid against the token so routers stay unchanged:
+      - query `uid` / `requester_uid` must be the caller (except read routes in _READ_OTHERS_UID)
+      - path `uid` must be the caller on writes (GET /profiles/{uid} stays readable)
+      - a JSON body `uid` must be the caller on writes
+      - `/admin/` routes need the caller in ADMIN_UIDS
+    """
+    if not settings.auth_enabled:
+        return None
+
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    if path in settings.public_paths:
+        return None
+
+    user = decode_token(_token_from_header(request.headers.get("authorization")))
+    caller = user["sub"]
+    method = request.method
+
+    if "/admin/" in path and caller not in settings.admin_uid_list:
+        raise _forbidden("Admin access required")
+
+    if (method, path) not in _READ_OTHERS_UID:
+        for field in _CALLER_FIELDS:
+            value = request.query_params.get(field)
+            if value is not None and value != caller:
+                raise _forbidden(f"'{field}' does not match the signed-in user")
+
+    if method != "GET":
+        path_uid = request.path_params.get("uid")
+        if path_uid is not None and path_uid != caller:
+            raise _forbidden("You can only change your own account")
+
+        if request.headers.get("content-type", "").startswith("application/json"):
+            try:
+                body = json.loads(await request.body() or b"{}")
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and "uid" in body and body["uid"] != caller:
+                raise _forbidden("'uid' does not match the signed-in user")
+
+    request.state.user = user
+    return user

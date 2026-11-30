@@ -3,7 +3,7 @@
 from typing import List, Dict, Any
 
 from app.embeddings import get_embedding_service
-from app.azure_search import get_azure_search_service
+from app.vector_search import get_profile_search_service
 
 
 def compute_reciprocal_matches(
@@ -29,7 +29,7 @@ def compute_reciprocal_matches(
         List of matched profiles with reciprocal scores
     """
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
 
     # Generate embeddings
     my_offer_vec = embedding_service.encode(my_offer_text)

@@ -9,24 +9,19 @@ def _fresh_settings(**overrides):
     return Settings(**overrides)
 
 
-def test_default_entra_audience():
+def test_default_jwt_audience():
     s = _fresh_settings()
-    assert s.azure_entra_audience == "api://swap-api/access_as_user"
+    assert s.supabase_jwt_audience == "authenticated"
 
 
-def test_default_cosmos_database_name():
+def test_default_embedding_model():
     s = _fresh_settings()
-    assert s.cosmos_database_name == "swap-db"
-
-
-def test_default_embedding_deployment():
-    s = _fresh_settings()
-    assert s.azure_embedding_deployment == "text-embedding-3-large"
+    assert s.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
 
 
 def test_vector_dim():
     s = _fresh_settings()
-    assert s.vector_dim == 1536
+    assert s.vector_dim == 384
 
 
 def test_redis_defaults():
@@ -51,17 +46,15 @@ def test_redis_disabled_in_tests():
     assert s.redis_enabled is False
 
 
-def test_entra_settings_from_env():
+def test_supabase_settings_from_env():
     s = _fresh_settings()
-    assert s.azure_entra_tenant_name == "testciam"
-    assert s.azure_entra_tenant_id == "test-tenant-id"
-    assert s.azure_entra_client_id == "test-client-id"
+    assert s.supabase_url == "https://test.supabase.co"
+    assert s.supabase_jwt_secret
 
 
-def test_cosmos_connection_string_from_env():
+def test_database_url_unset_in_tests():
     s = _fresh_settings()
-    assert s.cosmos_connection_string is not None
-    assert "documents.azure.com" in s.cosmos_connection_string
+    assert s.database_url is None
 
 
 def test_debug_true_in_tests():
@@ -69,16 +62,14 @@ def test_debug_true_in_tests():
     assert s.debug is True
 
 
-def test_azure_search_settings():
-    s = _fresh_settings()
-    assert s.azure_search_endpoint == "https://test.search.windows.net"
-    assert s.azure_search_index == "swap-users"
+def test_admin_uid_list_parses_csv():
+    s = _fresh_settings(admin_uids=" a, b ,,c")
+    assert s.admin_uid_list == ["a", "b", "c"]
 
 
-def test_azure_openai_settings():
-    s = _fresh_settings()
-    assert s.azure_openai_endpoint == "https://test.openai.azure.com/"
-    assert s.azure_openai_api_version == "2024-02-01"
+def test_cors_origin_list_parses_csv():
+    s = _fresh_settings(cors_origins="https://swap.pages.dev, http://localhost:3000")
+    assert s.cors_origin_list == ["https://swap.pages.dev", "http://localhost:3000"]
 
 
 def test_app_url_default():
@@ -86,7 +77,6 @@ def test_app_url_default():
     assert isinstance(s.app_url, str)
 
 
-def test_app_insights_not_configured_by_default():
-    """App Insights connection string absent unless explicitly set."""
+def test_resend_not_configured_by_default():
     s = _fresh_settings()
-    assert s.applicationinsights_connection_string is None
+    assert s.resend_api_key is None

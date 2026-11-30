@@ -2,35 +2,15 @@
 
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.auth import require_caller
 from app.config import settings
 from app.routers import profiles, search, swaps, swap_requests, messages, moderation, points, skills, reviews, notifications
 
 logger = logging.getLogger(__name__)
-
-# ── Application Insights telemetry (no-op if connection string absent) ────────
-def _setup_telemetry() -> None:
-    if not settings.applicationinsights_connection_string:
-        return
-    try:
-        from opencensus.ext.azure.log_exporter import AzureLogHandler
-        from opencensus.ext.azure.trace_exporter import AzureExporter
-        from opencensus.trace.samplers import ProbabilitySampler
-        from opencensus.trace import config_integration
-
-        config_integration.trace_integrations(["logging"])
-
-        logging.getLogger().addHandler(
-            AzureLogHandler(
-                connection_string=settings.applicationinsights_connection_string
-            )
-        )
-        logger.info("Application Insights telemetry initialised")
-    except Exception as exc:  # pragma: no cover
-        logger.warning("Application Insights setup failed (non-fatal): %s", exc)
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────
@@ -38,15 +18,13 @@ def _setup_telemetry() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle hooks: startup and shutdown."""
-    _setup_telemetry()
-
-    # Cosmos DB
+    # Postgres
     try:
-        from app.cosmos_db import get_cosmos_service
-        get_cosmos_service()
-        logger.info("Cosmos DB connected")
+        from app.database import get_db
+        get_db().ping()
+        logger.info("Database connected")
     except Exception as exc:
-        logger.warning("Cosmos DB not configured (non-fatal): %s", exc)
+        logger.warning("Database not configured (non-fatal): %s", exc)
 
     # Embedding model warm-up
     try:
@@ -64,18 +42,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    description="Skill-for-skill exchange platform — Azure PaaS",
-    version="0.4.0",
+    description="Skill-for-skill exchange platform",
+    version="0.5.0",
     lifespan=lifespan,
+    dependencies=[Depends(require_caller)],
 )
 
 # CORS — restrict to known origins in production
-_CORS_ORIGINS = [
-    "https://red-sea-09c59bb10.2.azurestaticapps.net",
-    "https://stwa-swap-dev.azurestaticapps.net",
-    "http://localhost:3000",
-    "http://localhost:8080",
-]
+_CORS_ORIGINS = settings.cors_origin_list
 
 app.add_middleware(
     CORSMiddleware,
@@ -106,7 +80,7 @@ app.include_router(search.router)
 app.include_router(swaps.router)
 app.include_router(swap_requests.router)
 app.include_router(points.router)
-# TODO: swap_completion, portfolio routers still reference firebase_db — migrate to cosmos_db
+# TODO: swap_completion, portfolio routers still reference firebase_db — port them to app.database
 # app.include_router(swap_completion.router)
 app.include_router(reviews.router)
 # app.include_router(portfolio.router)
@@ -125,23 +99,22 @@ def health_check():
 
     cache = get_cache_service()
 
-    cosmos_status = "not configured"
+    db_status = "not configured"
     try:
-        from app.cosmos_db import get_cosmos_service
-        get_cosmos_service()
-        cosmos_status = "connected"
+        from app.database import get_db
+        get_db().ping()
+        db_status = "connected"
     except Exception:
         pass
 
     return {
         "status": "healthy",
-        "version": "0.4.0",
+        "version": "0.5.0",
         "services": {
-            "cosmos_db": cosmos_status,
-            "azure_search": "configured" if settings.azure_search_endpoint else "not configured",
-            "azure_openai": "configured" if settings.azure_openai_endpoint else "not configured",
+            "database": db_status,
+            "storage": "configured" if settings.supabase_service_role_key else "not configured",
+            "email": "configured" if settings.resend_api_key else "not configured",
             "redis": "connected" if cache.enabled else "disabled",
-            "app_insights": "configured" if settings.applicationinsights_connection_string else "not configured",
         },
     }
 
@@ -151,11 +124,11 @@ def root():
     """Root endpoint."""
     return {
         "message": "Welcome to $wap — Skill-for-skill exchange platform",
-        "version": "0.4.0",
-        "database": "Azure Cosmos DB",
-        "vector_db": "Azure AI Search",
-        "embeddings": "Azure OpenAI",
-        "auth": "Azure AD B2C",
+        "version": "0.5.0",
+        "database": "Postgres (Supabase)",
+        "vector_db": "pgvector",
+        "embeddings": settings.embedding_model,
+        "auth": "Supabase Auth",
         "docs": "/docs",
         "health": "/healthz",
     }

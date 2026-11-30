@@ -1,6 +1,6 @@
 """Configuration management."""
 
-from typing import Optional
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -8,48 +8,41 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Application settings."""
 
-    # ── Microsoft Entra External ID (CIAM) ───────────────────────────────────
-    azure_entra_tenant_name: str = "swapauth"
-    azure_entra_tenant_id: Optional[str] = None
-    azure_entra_client_id: Optional[str] = None
-    azure_entra_audience: str = "api://swap-api/access_as_user"
+    # ── Supabase (auth, storage) ──────────────────────────────────────────────
+    supabase_url: str = ""
+    supabase_service_role_key: Optional[str] = None
+    supabase_jwt_secret: Optional[str] = None  # only for legacy HS256 projects
+    supabase_jwt_audience: str = "authenticated"
+    storage_bucket: str = "uploads"
 
-    # ── Azure Cosmos DB (new) ─────────────────────────────────────────────────
-    cosmos_connection_string: Optional[str] = None
-    cosmos_database_name: str = "swap-db"
+    # ── Auth enforcement ──────────────────────────────────────────────────────
+    auth_enabled: bool = True
+    admin_uids: str = ""  # comma-separated Supabase user ids
+    public_paths: List[str] = ["/", "/healthz", "/docs", "/openapi.json", "/redoc"]
 
-    # ── Azure OpenAI (for embeddings) ─────────────────────────────────────────
-    azure_openai_endpoint: Optional[str] = None
-    azure_openai_api_key: Optional[str] = None
-    azure_openai_api_version: str = "2024-02-01"
-    azure_embedding_deployment: str = "text-embedding-3-large"
-    vector_dim: int = 1536
+    # ── Postgres (Supabase) ───────────────────────────────────────────────────
+    database_url: Optional[str] = None
+    database_pool_size: int = 5
 
-    # ── Azure AI Search (for vector storage and search) ───────────────────────
-    azure_search_endpoint: Optional[str] = None
-    azure_search_api_key: Optional[str] = None
-    azure_search_index: str = "swap-users"
-    azure_search_skills_index: str = "swap-skills"
+    # ── Embeddings (local, free) ──────────────────────────────────────────────
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_cache_dir: Optional[str] = None
+    vector_dim: int = 384
 
-    # ── Redis Cache ───────────────────────────────────────────────────────────
-    redis_enabled: bool = True
+    # ── Redis Cache (optional — app runs fine without it) ─────────────────────
+    redis_enabled: bool = False
     redis_host: str = "localhost"
     redis_port: int = 6379
     redis_ttl: int = 3600
-    redis_url: Optional[str] = None  # Full URL for Azure Cache for Redis
 
-    # ── Application Insights (new) ────────────────────────────────────────────
-    applicationinsights_connection_string: Optional[str] = None
-
-    # ── Email (Azure Communication Services) ──────────────────────────────────
-    azure_comm_connection_string: Optional[str] = None
-    email_from: str = "DoNotReply@<your-domain>.azurecomm.net"
+    # ── Email (Resend) ────────────────────────────────────────────────────────
+    resend_api_key: Optional[str] = None
+    email_from: str = "$wap <onboarding@resend.dev>"
     email_enabled: bool = True
     app_url: str = "http://localhost:3000"
 
-    # ── Azure Blob Storage ─────────────────────────────────────────────────
-    azure_storage_connection_string: Optional[str] = None
-    azure_storage_container: str = "profile-photos"
+    # ── CORS ──────────────────────────────────────────────────────────────────
+    cors_origins: str = "http://localhost:3000"  # comma-separated
 
     # ── App ───────────────────────────────────────────────────────────────────
     app_name: str = "$wap"
@@ -59,6 +52,15 @@ class Settings(BaseSettings):
         env_file = ".env"
         case_sensitive = False
         extra = "ignore"  # Silently drop unknown env vars (e.g., legacy fields in .env)
+
+
+    @property
+    def admin_uid_list(self) -> List[str]:
+        return [u.strip() for u in self.admin_uids.split(",") if u.strip()]
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 settings = Settings()

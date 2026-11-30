@@ -1,124 +1,42 @@
-# $wap — Azure Architecture Diagram
+# $wap architecture
 
-Paste the Mermaid code below into [mermaid.live](https://mermaid.live) to render the diagram.
+Everything runs on free tiers. The only optional cost is a custom domain.
 
 ```mermaid
-graph TB
-    subgraph Users["Users"]
-        User["User (Browser)"]
-    end
-
-    subgraph Frontend["Frontend — Azure Static Web Apps"]
-        SWA["stwa-swap-dev<br/><b>Flutter Web App</b>"]
-    end
-
-    subgraph Auth["Authentication"]
-        B2C["Azure AD B2C<br/><b>swapb2c.onmicrosoft.com</b><br/>Sign-up / Sign-in"]
-    end
-
-    subgraph Backend["Backend — Azure App Service"]
-        ASP["plan-swap-dev<br/><i>App Service Plan (B2)</i>"]
-        APP["app-swap-dev<br/><b>FastAPI (Docker)</b>"]
-        ASP --- APP
-    end
-
-    subgraph Data["Data Layer"]
-        COSMOS["cosmos-swap-dev<br/><b>Azure Cosmos DB</b><br/>(NoSQL, Serverless)<br/>profiles | conversations | messages<br/>swap_requests | blocks | reports"]
-        REDIS["redis-swap-dev<br/><b>Azure Cache for Redis</b><br/>(Basic C1)<br/>Caching & Debouncing"]
-    end
-
-    subgraph AI["AI Services"]
-        SEARCH["swap-ai-search<br/><b>Azure AI Search</b><br/>Vector index: swap-users"]
-        OPENAI["swap-chat-psu<br/><b>Azure OpenAI</b><br/>text-embedding-3-large"]
-    end
-
-    subgraph Comms["Communication"]
-        ACS["acs-swap-dev<br/><b>Azure Communication Services</b><br/>Email Notifications"]
-    end
-
-    subgraph Security["Secrets & Identity"]
-        KV["kv-swap-dev<br/><b>Azure Key Vault</b><br/>Connection strings & API keys"]
-        MI["Managed Identity<br/><i>App Service → Key Vault</i><br/><i>App Service → ACR</i>"]
-    end
-
-    subgraph DevOps["CI/CD & Container"]
-        ACR["crswapdev<br/><b>Container Registry</b><br/>swap-backend:latest"]
-        GHA["GitHub Actions<br/><b>CI/CD Pipelines</b>"]
-    end
-
-    subgraph Monitoring["Observability"]
-        APPI["appi-swapai-dev<br/><b>Application Insights</b>"]
-        LAW["log-swap-dev<br/><b>Log Analytics Workspace</b>"]
-        APPI --> LAW
-    end
-
-    %% User flows
-    User -->|"HTTPS"| SWA
-    User -->|"OAuth2 / OIDC"| B2C
-    B2C -->|"JWT Token"| SWA
-    SWA -->|"REST API + Bearer Token"| APP
-
-    %% Backend connections
-    APP -->|"CRUD operations"| COSMOS
-    APP -->|"Cache / Debounce"| REDIS
-    APP -->|"Vector search<br/>(skill matching)"| SEARCH
-    APP -->|"Generate embeddings"| OPENAI
-    APP -->|"Send emails"| ACS
-    APP -.->|"Read secrets<br/>(Managed Identity)"| KV
-
-    %% DevOps flows
-    GHA -->|"Build & Push"| ACR
-    ACR -->|"Pull image"| APP
-    APP -.->|"Telemetry"| APPI
-
-    %% Styling
-    classDef azure fill:#0078D4,stroke:#005A9E,color:#fff
-    classDef data fill:#00BCF2,stroke:#0078D4,color:#fff
-    classDef ai fill:#6B2D8B,stroke:#4B1D6B,color:#fff
-    classDef security fill:#107C10,stroke:#0B5E0B,color:#fff
-    classDef user fill:#FFB900,stroke:#E6A700,color:#000
-    classDef devops fill:#F25022,stroke:#D13F1C,color:#fff
-    classDef monitoring fill:#7FBA00,stroke:#5E8A00,color:#fff
-
-    class SWA,APP,ASP azure
-    class COSMOS,REDIS data
-    class SEARCH,OPENAI ai
-    class KV,MI,B2C security
-    class User user
-    class ACR,GHA devops
-    class APPI,LAW monitoring
-    class ACS azure
+graph LR
+    User["Browser / phone"] -->|HTTPS| Web["swap-nextjs<br/>static export on Cloudflare Pages"]
+    Web -->|sign up, log in| Auth["Supabase Auth"]
+    Auth -->|JWT| Web
+    Web -->|REST + Bearer JWT| API["wap-backend<br/>FastAPI on Render (Docker)"]
+    API --> PG["Supabase Postgres<br/>documents + pgvector"]
+    API --> Store["Supabase Storage<br/>bucket: uploads"]
+    API --> Mail["Resend<br/>email"]
+    API -. "embeddings, in-process" .-> Model["fastembed<br/>all-MiniLM-L6-v2"]
 ```
 
-## Resource Group: otito (Azure Subscription 1, centralus)
+| Piece | Service | Free tier limits worth knowing |
+|---|---|---|
+| Website + app | Cloudflare Pages, static `next build` output | Unlimited static requests. 500 builds a month. |
+| Login | Supabase Auth (email + password, Google) | 50,000 monthly active users. |
+| Database | Supabase Postgres | 500 MB. A free project pauses after 7 days with no activity. |
+| Matching | pgvector in the same database | Shares the 500 MB. |
+| Files | Supabase Storage, public bucket `uploads` | 1 GB. |
+| API | Render free web service | 512 MB RAM (the API uses about 240 MB). Sleeps after 15 idle minutes, so the next request takes 30 to 60 seconds. |
+| Email | Resend | 3,000 emails a month, 100 a day. |
+| Embeddings | fastembed, running inside the API | No API calls and no cost. The model ships inside the Docker image. |
 
-| Service | Resource Name | Purpose |
-|---------|--------------|---------|
-| Static Web Apps | `stwa-swap-dev` | Flutter web frontend hosting |
-| Azure AD B2C | `swapb2c.onmicrosoft.com` | User authentication (OAuth2/OIDC) |
-| App Service | `app-swap-dev` | FastAPI backend (Docker container) |
-| App Service Plan | `plan-swap-dev` | Compute for backend (Linux B2) |
-| Cosmos DB | `cosmos-swap-dev` | Primary database (6 containers) |
-| Redis Cache | `redis-swap-dev` | Caching & email debouncing |
-| AI Search | `swap-ai-search` | Vector search for skill matching |
-| Azure OpenAI | `swap-chat-psu` | Embedding generation (text-embedding-3-large) |
-| Communication Services | `acs-swap-dev` | Transactional email notifications |
-| Key Vault | `kv-swap-dev` | Secrets management (connection strings, API keys) |
-| Container Registry | `crswapdev` | Docker image storage for backend |
-| Application Insights | `appi-swapai-dev` | Application monitoring & telemetry |
-| Log Analytics | `log-swap-dev` | Centralized logging |
+Check each provider's pricing page before launch. Free tiers change.
 
-## Data Flow
+## How a request flows
 
-1. **User** opens the Flutter web app hosted on **Static Web Apps**
-2. **Azure AD B2C** handles sign-up/sign-in and issues a **JWT token**
-3. Frontend calls the **FastAPI backend** on App Service with the Bearer token
-4. Backend validates the JWT against B2C's JWKS endpoint
-5. Profile/swap/message data is stored in **Cosmos DB**
-6. When a profile is created/updated, **Azure OpenAI** generates embeddings
-7. Embeddings are indexed in **Azure AI Search** for skill matching
-8. **Redis** caches frequently accessed data and debounces email notifications
-9. **Azure Communication Services** sends transactional emails (welcome, match, swap request)
-10. All secrets are stored in **Key Vault**, accessed via **Managed Identity**
-11. **Application Insights** collects telemetry, piped to **Log Analytics**
-12. **GitHub Actions** builds Docker images, pushes to **Container Registry**, and deploys
+1. The landing page is plain HTML built ahead of time, so it loads fast and search engines can read it. It never calls the API.
+2. Sign-up and log-in talk to Supabase Auth straight from the browser. Supabase returns a signed JWT whose `sub` is the user's id.
+3. The app calls the API with `Authorization: Bearer <jwt>`. `app/auth.py:require_caller` runs on every route. It checks the token against Supabase's published keys (or the legacy HS256 secret). It then makes sure any `uid` the request acts as belongs to the caller. `/admin/` routes also need the caller to be in `ADMIN_UIDS`.
+4. Data lives in Postgres as JSON documents, with one `(id, doc jsonb)` table per collection. See `supabase/migrations/0001_init.sql` and `app/database.py`.
+5. When a profile or skill changes, the API embeds the text with a small local model and stores the vectors in `profile_vectors` and `skill_vectors`. Search and reciprocal matching use cosine distance in pgvector. Scores use `1 / (1 + distance)`, the scale Azure AI Search used, so the old thresholds still mean the same thing.
+
+## Security notes
+
+- Row level security is on for every table and no policies exist, so the public Supabase API cannot read or write app data. Only the API can, through `DATABASE_URL`.
+- The service role key and database URL only live on Render. The browser only gets the anon (publishable) key.
+- Storage uploads go through the API with the service role key. The bucket is public for reads, so do not put private files in it.

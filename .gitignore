@@ -5,3 +5,10 @@
 .env
 .env.*
 .github/.DS_Store
+
+# Example env files are safe to commit
+!.env.example
+
+# Next.js build output
+swap-nextjs/out/
+swap-nextjs/.next/

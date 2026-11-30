@@ -6,9 +6,9 @@ from datetime import datetime
 
 from app.config import settings
 from app.schemas import ProfileCreate, ProfileUpdate, ProfileResponse
-from app.cosmos_db import get_cosmos_service
+from app.database import get_db
 from app.embeddings import get_embedding_service
-from app.azure_search import get_azure_search_service, get_skills_search_service
+from app.vector_search import get_profile_search_service, get_skills_search_service
 from app.cache import get_cache_service
 from app.email_service import get_email_service
 
@@ -18,23 +18,23 @@ router = APIRouter(prefix="/profiles", tags=["profiles"])
 @router.post("/upsert", response_model=ProfileResponse)
 def upsert_profile(profile_data: ProfileCreate):
     """
-    Create or update a profile in Cosmos DB and Azure AI Search.
+    Create or update a profile in the database and vector search.
 
-    1. Stores/updates the profile in Cosmos DB
+    1. Stores/updates the profile in the database
     2. Generates embeddings for skills_to_offer and services_needed
-    3. Upserts vectors to Azure AI Search
+    3. Upserts vectors to vector search
     """
     # Get services
-    cosmos_service = get_cosmos_service()
+    db = get_db()
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
     email_service = get_email_service()
 
     # Check if this is a new profile (for welcome email)
-    existing_profile = cosmos_service.get_profile(profile_data.uid)
+    existing_profile = db.get_profile(profile_data.uid)
     is_new_profile = existing_profile is None
 
-    # Prepare profile data for Cosmos DB
+    # Prepare profile data for the database
     profile_dict = {
         "uid": profile_data.uid,  # Store uid in document for easy querying
         "email": profile_data.email,
@@ -57,8 +57,8 @@ def upsert_profile(profile_data: ProfileCreate):
     if is_new_profile:
         profile_dict["swap_credits"] = 300
 
-    # Upsert to Cosmos DB
-    saved_profile = cosmos_service.upsert_profile(profile_data.uid, profile_dict)
+    # Upsert to the database
+    saved_profile = db.upsert_profile(profile_data.uid, profile_dict)
     
     # Generate embeddings if either skills_to_offer or services_needed is provided.
     # Use a zero vector for whichever field is empty so the profile is still searchable.
@@ -117,8 +117,8 @@ def upsert_profile(profile_data: ProfileCreate):
 @router.get("/{uid}", response_model=ProfileResponse)
 def get_profile(uid: str):
     """Get a profile by UID."""
-    cosmos_service = get_cosmos_service()
-    profile = cosmos_service.get_profile(uid)
+    db = get_db()
+    profile = db.get_profile(uid)
 
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -129,8 +129,8 @@ def get_profile(uid: str):
 @router.get("/email/{email}", response_model=ProfileResponse)
 def get_profile_by_email(email: str):
     """Get a profile by email address."""
-    cosmos_service = get_cosmos_service()
-    profile = cosmos_service.get_profile_by_email(email)
+    db = get_db()
+    profile = db.get_profile_by_email(email)
 
     if not profile:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -141,20 +141,20 @@ def get_profile_by_email(email: str):
 @router.patch("/{uid}", response_model=ProfileResponse)
 def update_profile(uid: str, profile_update: ProfileUpdate):
     """Partially update a profile."""
-    cosmos_service = get_cosmos_service()
+    db = get_db()
     embedding_service = get_embedding_service()
-    search_service = get_azure_search_service()
+    search_service = get_profile_search_service()
 
     # Check if profile exists
-    existing_profile = cosmos_service.get_profile(uid)
+    existing_profile = db.get_profile(uid)
     if not existing_profile:
         raise HTTPException(status_code=404, detail="Profile not found")
 
     # Prepare update data (only include provided fields)
     update_dict = profile_update.model_dump(exclude_unset=True)
 
-    # Update Cosmos DB
-    updated_profile = cosmos_service.update_profile(uid, update_dict)
+    # Update the database
+    updated_profile = db.update_profile(uid, update_dict)
     
     # If account_type changed, update search index
     if 'account_type' in update_dict and 'skills_to_offer' not in update_dict and 'services_needed' not in update_dict:
@@ -208,22 +208,22 @@ def update_profile(uid: str, profile_update: ProfileUpdate):
 @router.delete("/{uid}")
 def delete_profile(uid: str):
     """Delete a profile and all associated user data (skills, search index entries)."""
-    cosmos_service = get_cosmos_service()
-    search_service = get_azure_search_service()
+    db = get_db()
+    search_service = get_profile_search_service()
 
-    existing_profile = cosmos_service.get_profile(uid)
+    existing_profile = db.get_profile(uid)
     if not existing_profile:
         raise HTTPException(status_code=404, detail="Profile not found")
 
     # Cascade-delete all skills by this user
     skills_search = get_skills_search_service()
     try:
-        user_skills = cosmos_service.get_skills_by_user(uid)
+        user_skills = db.get_skills_by_user(uid)
         for skill in user_skills:
             skill_id = skill.get("id")
             if skill_id:
                 try:
-                    cosmos_service.delete_skill(skill_id, uid)
+                    db.delete_skill(skill_id, uid)
                 except Exception:
                     pass
                 try:
@@ -233,22 +233,22 @@ def delete_profile(uid: str):
     except Exception:
         pass
 
-    # Delete profile from search index and Cosmos DB
+    # Delete profile from search index and the database
     try:
         search_service.delete_profile(uid)
     except Exception:
         pass
-    cosmos_service.delete_profile(uid)
+    db.delete_profile(uid)
 
     return {"message": "Profile and all associated data deleted successfully", "uid": uid}
 
 
 @router.post("/{uid}/photo")
 async def upload_profile_photo(uid: str, file: UploadFile = FastAPIFile(...)):
-    """Upload a profile photo to Azure Blob Storage."""
-    cosmos_service = get_cosmos_service()
+    """Upload a profile photo to Supabase Storage."""
+    db = get_db()
 
-    existing = cosmos_service.get_profile(uid)
+    existing = db.get_profile(uid)
     if not existing:
         raise HTTPException(status_code=404, detail="Profile not found")
 
@@ -259,15 +259,15 @@ async def upload_profile_photo(uid: str, file: UploadFile = FastAPIFile(...)):
     if len(contents) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 5MB)")
 
-    from app.blob_service import get_blob_service
-    blob_service = get_blob_service()
-    photo_url = blob_service.upload_profile_photo(uid, contents, file.content_type)
+    from app.storage_service import get_storage_service
+    storage_service = get_storage_service()
+    photo_url = storage_service.upload_profile_photo(uid, contents, file.content_type)
 
-    cosmos_service.update_profile(uid, {"photo_url": photo_url})
+    db.update_profile(uid, {"photo_url": photo_url})
 
     # Update search index if available
     try:
-        search_service = get_azure_search_service()
+        search_service = get_profile_search_service()
         search_service.update_profile_field(uid, "photo_url", photo_url)
     except Exception:
         pass
@@ -285,19 +285,14 @@ async def upload_profile_photo(uid: str, file: UploadFile = FastAPIFile(...)):
 @router.post("/admin/grant-credits")
 def admin_grant_credits():
     """Grant 300 credits to all profiles that have 0 or missing credits."""
-    cosmos_service = get_cosmos_service()
-    profiles = list(
-        cosmos_service._container("profiles").query_items(
-            query="SELECT * FROM c",
-            enable_cross_partition_query=True,
-        )
-    )
+    db = get_db()
+    profiles = db.list_profiles(limit=100000)
     updated = 0
     for profile in profiles:
         credits = profile.get("swap_credits") or 0
         if credits == 0:
             uid = profile.get("uid") or profile.get("id")
-            cosmos_service.update_profile(uid, {"swap_credits": 300})
+            db.update_profile(uid, {"swap_credits": 300})
             updated += 1
     return {"message": f"Granted 300 credits to {updated} profiles", "updated": updated}
 
